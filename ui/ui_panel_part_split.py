@@ -90,11 +90,15 @@ def reference_parts(scene):
             names = decoded
     if names is None:
         # Old plain text. Both a newline and a vertical bar can appear inside an
-        # object name, so every reading is tried and the first one whose names
-        # all resolve is kept. The whole string is tried first: a single part
-        # whose name contains a separator is exactly the case a split reading
-        # destroys, and a plain text list of several parts cannot have a name
-        # equal to the joined string unless the scene really holds one.
+        # object name, so every reading is scored and the best one is kept.
+        #
+        # Scoring, in order:
+        # 1. a reading whose names all resolve to mesh objects wins;
+        # 2. between two complete readings the whole-string one wins, because a
+        #    single part whose name contains a separator is exactly the case a
+        #    split reading destroys;
+        # 3. when nothing resolves completely, the reading that resolves the
+        #    most meshes wins, so one renamed part does not throw away the rest.
         candidates = []
         whole = raw.strip()
         if whole:
@@ -105,15 +109,26 @@ def reference_parts(scene):
         candidates.append([name.strip() for name in raw.split("|")
                            if name.strip()])
 
-        def all_names_resolve(names_to_check):
-            return bool(names_to_check) and all(
-                bpy.data.objects.get(name) is not None
-                for name in names_to_check)
+        def resolve_count(names_to_check):
+            count = 0
+            for name in names_to_check:
+                obj = bpy.data.objects.get(name)
+                if obj is not None and obj.type == 'MESH':
+                    count += 1
+            return count
 
-        for candidate in candidates:
-            if all_names_resolve(candidate):
-                names = candidate
-                break
+        scores = [resolve_count(candidate) for candidate in candidates]
+        best = max(scores) if scores else 0
+        if best > 0:
+            for index, candidate in enumerate(candidates):
+                if scores[index] == best:
+                    names = candidate
+                    break
+        else:
+            for index, candidate in enumerate(candidates):
+                if len(candidate) == len(candidates[-1]):
+                    names = candidates[-1]
+                    break
         if names is None:
             names = candidates[-1] if candidates else []
 
