@@ -826,9 +826,13 @@ class MIMIPanelPartSplit(bpy.types.Panel):
         usable = has_reference and (reference_in_selection >= 2
                                     or max_distance > 0.0)
         active_is_target = active is not None and active in selection
-        target = scene.mimi_part_split_target or active
-        target_has_faces = (target is not None and target.type == 'MESH'
-                            and len(target.data.polygons) > 0)
+        # The one-click button always overwrites the target slot with the active
+        # object, so readiness has to be judged on the active object too. Using
+        # the slot here made the panel disagree with the button in both
+        # directions as soon as the slot pointed at a different mesh.
+        click_target = active if (active is not None and active.type == 'MESH') else None
+        target_has_faces = (click_target is not None
+                            and len(click_target.data.polygons) > 0)
         # The panel reports what the operator's execute path would accept, not
         # only what its poll allows: poll is a coarse "two meshes selected"
         # guard, while execute also refuses a missing distance, a target that is
