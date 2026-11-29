@@ -89,8 +89,28 @@ def reference_parts(scene):
                 and all(isinstance(item, str) for item in decoded)):
             names = decoded
     if names is None:
-        separator = "\n" if "\n" in raw else "|"
-        names = [name.strip() for name in raw.split(separator) if name.strip()]
+        # Old plain text. Both a newline and a vertical bar can appear inside an
+        # object name, so the two readings are tried and the one whose names all
+        # resolve is kept. A stored text list cannot be unambiguous, but this
+        # recovers every case where the objects still exist.
+        candidates = []
+        if "\n" in raw:
+            candidates.append([name.strip() for name in raw.split("\n")
+                               if name.strip()])
+        candidates.append([name.strip() for name in raw.split("|")
+                           if name.strip()])
+
+        def all_names_resolve(names_to_check):
+            return bool(names_to_check) and all(
+                bpy.data.objects.get(name) is not None
+                for name in names_to_check)
+
+        for candidate in candidates:
+            if all_names_resolve(candidate):
+                names = candidate
+                break
+        if names is None:
+            names = candidates[0] if candidates else []
 
     parts, missing = [], []
     for name in names:

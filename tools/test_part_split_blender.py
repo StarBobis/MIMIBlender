@@ -434,6 +434,39 @@ class SplitGeometryTests(PartSplitTestCase):
         parts = [obj for obj in scene.objects if obj.get(SOURCE_KEY)]
         self.assertEqual(3, len(parts))
 
+    def test_shared_mesh_is_refused(self):
+        # A linked duplicate points at the same mesh; separating it would edit
+        # both objects at once, so the split refuses on both paths.
+        references, target = make_reference_pair()
+        twin = target.copy()
+        bpy.context.scene.collection.objects.link(twin)
+        scene = bpy.context.scene
+        reserve_reference(scene, references)
+        scene.mimi_part_split_target = target
+        select_objects([target], active=target)
+        with self.assertRaises(RuntimeError) as caught:
+            bpy.ops.mimi.part_split_split()
+        self.assertIn("shared", str(caught.exception))
+        self.assertEqual(
+            0, len([obj for obj in scene.objects if obj.get(SOURCE_KEY)]))
+
+    def test_labels_outside_the_plan_are_refused(self):
+        # A label with no part would make bmesh delete those faces silently.
+        references, target = make_reference_pair()
+        labels = [5] * len(target.data.polygons)
+        with self.assertRaises(RuntimeError) as caught:
+            split_utils.split_by_copy(
+                target, labels, ["a", "b"], ["a", "b"], "{b}__{a}")
+        self.assertIn("label", str(caught.exception))
+
+    def test_label_count_mismatch_is_refused(self):
+        references, target = make_reference_pair()
+        labels = [0] * (len(target.data.polygons) - 1)
+        with self.assertRaises(RuntimeError) as caught:
+            split_utils.split_by_copy(
+                target, labels, ["a", "b"], ["a", "b"], "{b}__{a}")
+        self.assertIn("faces", str(caught.exception))
+
     def test_single_reference_part_without_distance_is_refused(self):
         left = make_cube("A_left", (-2.0, 0.0, 0.0), group_name="bone_left")
         target = make_bar("B_bar")

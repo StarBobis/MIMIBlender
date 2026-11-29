@@ -824,6 +824,15 @@ def split_by_copy(target, labels, names, source_names, name_format,
         raise RuntimeError(
             "the mesh has %d faces but %d labels were supplied"
             % (len(mesh.polygons), len(labels)))
+    if labels and (min(labels) < 0 or max(labels) >= len(names)):
+        # An out of range label has no part to belong to; bmesh would delete
+        # those faces without a word.
+        raise RuntimeError(
+            "%d part(s) are planned but a label outside 0..%d was supplied"
+            % (len(names), len(names) - 1))
+    if len(source_names) != len(names):
+        raise RuntimeError(
+            "%d part name(s) but %d source name(s)" % (len(names), len(source_names)))
     created = []
 
     for part_index, part_name_value in enumerate(names):
@@ -919,6 +928,18 @@ def split_by_edit_mode(target, face_part_labels, names, source_names,
     """
     mesh = target.data
     base_name = base_name or target.name
+    if len(face_part_labels) != len(mesh.polygons):
+        raise RuntimeError(
+            "the mesh has %d faces but %d labels were supplied"
+            % (len(mesh.polygons), len(face_part_labels)))
+    if face_part_labels and (min(face_part_labels) < 0
+                             or max(face_part_labels) >= len(names)):
+        raise RuntimeError(
+            "%d part(s) are planned but a label outside 0..%d was supplied"
+            % (len(names), len(names) - 1))
+    if len(source_names) != len(names):
+        raise RuntimeError(
+            "%d part name(s) but %d source name(s)" % (len(names), len(source_names)))
 
     # A mesh shared through a linked duplicate cannot be separated safely: the
     # operator would edit the mesh both objects point at. Refusing with a clear
@@ -1045,6 +1066,15 @@ def split_object(target, face_part_labels, names, source_names, name_format,
     Returns ``(created objects, path caption)``. The caption is an identifier
     the UI translates; no sentence is built here.
     """
+    # Both paths are refused here, so a shared mesh cannot slip through the copy
+    # path, which never reaches split_by_edit_mode's own check.
+    users = [obj for obj in bpy.data.objects
+             if obj.type == 'MESH' and obj.data is target.data]
+    if len(users) > 1:
+        raise RuntimeError(
+            "the target mesh is shared by %d objects; make it single user first"
+            % len(users))
+
     if target.data.shape_keys:
         created = split_by_edit_mode(
             target, face_part_labels, names, source_names,
