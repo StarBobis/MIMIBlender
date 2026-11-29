@@ -1,5 +1,4 @@
 """Part split panel: cut one model by another model's part layout.
-
 This sidebar panel exposes the feature implemented in
 ``utils/part_split_utils.py``. The split itself is the interesting part of the
 feature and lives in that module, so this file only:
@@ -23,6 +22,8 @@ groups, so none of those buttons can produce the part layout the game expects.
 This panel splits by *another model's* layout, which is a different question
 and deserves its own place in the sidebar.
 """
+
+import json
 
 import bpy
 from bpy.props import (
@@ -67,17 +68,30 @@ _REPORT_LINE_LIMIT = 24
 def reference_parts(scene):
     """Return (recorded objects, missing names) from the scene property.
 
-    The property stores object names. A newline is the separator because an
-    object name cannot contain one; the older format used a vertical bar, which
-    a name *can* contain, so a part called "A|mid" was split into "A" and "mid"
-    and reported as missing. A value with a newline is read as the new format,
-    anything else as the old one, so scenes saved before the change still load.
+    The list is stored as a JSON array of names. Earlier versions stored plain
+    text with a separator, and both a vertical bar and a newline can legitimately
+    appear inside a Blender object name, so a stored separator can never be told
+    apart from a name that contains the same character. JSON removes that
+    ambiguity completely.
+
+    A value that does not parse as a JSON array is read as the old plain text
+    form, with a newline preferred over a vertical bar, so scenes saved by an
+    earlier version still load.
     """
     raw = scene.mimi_part_split_sources
-    if "\n" in raw:
-        names = [name.strip() for name in raw.split("\n") if name.strip()]
-    else:
-        names = [name.strip() for name in raw.split("|") if name.strip()]
+    names = None
+    if raw:
+        try:
+            decoded = json.loads(raw)
+        except (ValueError, TypeError):
+            decoded = None
+        if (isinstance(decoded, list)
+                and all(isinstance(item, str) for item in decoded)):
+            names = decoded
+    if names is None:
+        separator = "\n" if "\n" in raw else "|"
+        names = [name.strip() for name in raw.split(separator) if name.strip()]
+
     parts, missing = [], []
     for name in names:
         obj = bpy.data.objects.get(name)
@@ -90,7 +104,8 @@ def reference_parts(scene):
 
 def set_reference_parts(scene, objects):
     """Record the given objects as the reference part list."""
-    scene.mimi_part_split_sources = "\n".join(obj.name for obj in objects)
+    scene.mimi_part_split_sources = json.dumps(
+        [obj.name for obj in objects], ensure_ascii=False)
 
 
 def target_object(scene, context):
@@ -495,16 +510,21 @@ def _run_split(context, report_callback):
         return False, []
 
     base_name = target.get(part_split_utils.BASE_KEY) or target.name
-    created, path = part_split_utils.split_object(
-        target,
-        plan["face_labels"],
-        plan["names"],
-        plan["source_names"],
-        scene.mimi_part_split_name_format,
-        base_name,
-        scene.mimi_part_split_copy_modifiers,
-        scene.mimi_part_split_shrink_materials,
-    )
+    try:
+        created, path = part_split_utils.split_object(
+            target,
+            plan["face_labels"],
+            plan["names"],
+            plan["source_names"],
+            scene.mimi_part_split_name_format,
+            base_name,
+            scene.mimi_part_split_copy_modifiers,
+            scene.mimi_part_split_shrink_materials,
+        )
+    except RuntimeError as error:
+        # A refused split must read like a user error, not like a crash.
+        report_callback({"ERROR"}, str(error))
+        return False, []
     if not created:
         report_callback({"ERROR"}, tr(
             "No face was assigned. Check that the two models share one position."))

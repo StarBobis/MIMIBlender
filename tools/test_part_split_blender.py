@@ -396,6 +396,18 @@ class SplitGeometryTests(PartSplitTestCase):
         self.assertEqual(
             {"A|left", "A|right"}, {obj[SOURCE_KEY] for obj in parts})
 
+    def test_single_reference_with_a_vertical_bar_name(self):
+        # One reference part is a supported plan (with a maximum distance), and
+        # a single name has no separator to hint at the format, so this is the
+        # case a plain text list cannot represent at all.
+        part = make_cube("A|left", (-2.0, 0.0, 0.0), group_name="bone_left")
+        target = make_bar("B_bar")
+        scene = bpy.context.scene
+        scene.mimi_part_split_max_distance = 1.6
+        self.split_via_operator([part], target)
+        parts = [obj for obj in scene.objects if obj.get(SOURCE_KEY)]
+        self.assertEqual({"A|left"}, {obj[SOURCE_KEY] for obj in parts})
+
     def test_legacy_bar_separated_list_still_loads(self):
         left = make_cube("A_left", (-2.0, 0.0, 0.0), group_name="bone_left")
         right = make_cube("A_right", (2.0, 0.0, 0.0), group_name="bone_right")

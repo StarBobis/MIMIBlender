@@ -817,6 +817,13 @@ def split_by_copy(target, labels, names, source_names, name_format,
     """
     mesh = target.data
     base_name = base_name or target.name
+    if len(labels) != len(mesh.polygons):
+        # A label list that does not cover every face would silently drop
+        # faces or raise a bare IndexError deep inside bmesh, so it is stopped
+        # here with a message that names the numbers.
+        raise RuntimeError(
+            "the mesh has %d faces but %d labels were supplied"
+            % (len(mesh.polygons), len(labels)))
     created = []
 
     for part_index, part_name_value in enumerate(names):
@@ -912,6 +919,16 @@ def split_by_edit_mode(target, face_part_labels, names, source_names,
     """
     mesh = target.data
     base_name = base_name or target.name
+
+    # A mesh shared through a linked duplicate cannot be separated safely: the
+    # operator would edit the mesh both objects point at. Refusing with a clear
+    # message is better than producing a second object of garbage.
+    users = [obj for obj in bpy.data.objects
+             if obj.type == 'MESH' and obj.data is mesh]
+    if len(users) > 1:
+        raise RuntimeError(
+            "the target mesh is shared by %d objects; make it single user first"
+            % len(users))
 
     # The label attribute can only be written while the object is in Object
     # Mode. In a multi-object Edit Mode session Blender keeps the attribute
