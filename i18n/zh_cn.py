@@ -1671,4 +1671,5 @@ TRANSLATIONS_ZH_CN = {
     "  {name} has no weight source": "  {name} 没有权重来源",
     "  {name} keeps its own {count} group(s)": "  {name} 保留自身 {count} 个顶点组",
     "Parts without a reference source keep their own groups.": "没有参考来源的部件会保留自己的顶点组。",
+    "(rest part, keeps its own groups)": "（其余部分，保留自身顶点组）",
 }

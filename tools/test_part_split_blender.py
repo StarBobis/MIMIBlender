@@ -14,7 +14,8 @@ The tests therefore cover:
 - a three-part reference cuts the target into three named parts;
 - every part receives the vertex group of its own reference part;
 - a single reference part plus a maximum distance produces "that part" and a
-  rest part, and the rest part keeps no weights;
+  rest part; the rest part keeps no reference weights but keeps its own groups,
+  and the report says so instead of calling it weightless;
 - a target with shape keys takes the Edit Mode path and keeps its shape keys,
   which is the whole reason that path exists;
 - the material slot shrink keeps only the materials a part really uses;
@@ -275,6 +276,32 @@ class SplitGeometryTests(PartSplitTestCase):
         self.assertEqual(1, len(rest))
         self.assertEqual(0, len(rest[0].vertex_groups))
         self.assertEqual({"bone_left"}, dominant_group(weighted[0]))
+
+    def test_rest_part_keeps_its_own_groups_and_says_so(self):
+        # A rest part is not a game part: its own rig must survive untouched,
+        # and the report must say that instead of calling it weightless.
+        left = make_cube("A_left", (-2.0, 0.0, 0.0), group_name="bone_left")
+        target = make_bar("B_bar")
+        own = target.vertex_groups.new(name="own_hip")
+        own.add(list(range(len(target.data.vertices))), 1.0, 'REPLACE')
+        scene = bpy.context.scene
+        scene.mimi_part_split_max_distance = 1.6
+        self.split_via_operator([left], target)
+
+        rest = [obj for obj in scene.objects
+                if obj.type == 'MESH' and not obj.get(SOURCE_KEY)
+                and obj.get(split_utils.BASE_KEY)]
+        self.assertEqual(1, len(rest))
+        self.assertEqual(["own_hip"], [g.name for g in rest[0].vertex_groups])
+        weights = [v.groups[0].weight for v in rest[0].data.vertices if v.groups]
+        self.assertEqual(len(rest[0].data.vertices), len(weights))
+        self.assertAlmostEqual(1.0, min(weights), places=6)
+
+        report = scene.mimi_part_split_report
+        self.assertIn("keeps its own 1 group(s)", report)
+        self.assertNotIn("(no weights)", report)
+        # The virtual rest entry must never be listed as an empty reference.
+        self.assertNotIn("received no part: rest", report)
 
     def test_single_reference_part_without_distance_is_refused(self):
         left = make_cube("A_left", (-2.0, 0.0, 0.0), group_name="bone_left")
