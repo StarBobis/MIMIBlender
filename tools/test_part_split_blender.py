@@ -352,6 +352,39 @@ class SplitGeometryTests(PartSplitTestCase):
         self.assertIn("received no part", report)
         self.assertIn("rest", report)
 
+    def test_transfer_button_processes_split_parts(self):
+        # The button must still do its job: a part that lost its groups gets
+        # them back from its reference.
+        references, target = make_reference_pair()
+        scene = self.split_via_operator(references, target)
+        parts = [obj for obj in scene.objects
+                 if obj.get(SOURCE_KEY) and obj.get(split_utils.BASE_KEY)]
+        self.assertTrue(parts)
+        victim = parts[0]
+        for group in list(victim.vertex_groups):
+            victim.vertex_groups.remove(group)
+        self.assertEqual(0, len(victim.vertex_groups))
+
+        select_objects([victim], active=victim)
+        result = bpy.ops.mimi.part_split_transfer()
+        self.assertIn('FINISHED', result)
+        self.assertGreater(len(victim.vertex_groups), 0)
+
+    def test_transfer_button_ignores_meshes_without_a_split_mark(self):
+        # A mesh that only carries a source name is not a part of this feature;
+        # re-weighting it behind the user's back would be a surprise.
+        references, target = make_reference_pair()
+        scene = self.split_via_operator(references, target)
+
+        stranger = make_cube("stranger", (10.0, 0.0, 0.0))
+        stranger[split_utils.SOURCE_KEY] = "A_left"
+        select_objects([stranger], active=stranger)
+        result = bpy.ops.mimi.part_split_transfer()
+        self.assertIn('FINISHED', result)
+
+        self.assertEqual(0, len(stranger.vertex_groups))
+        self.assertNotIn("stranger", scene.mimi_part_split_report)
+
     def test_single_reference_part_without_distance_is_refused(self):
         left = make_cube("A_left", (-2.0, 0.0, 0.0), group_name="bone_left")
         target = make_bar("B_bar")
