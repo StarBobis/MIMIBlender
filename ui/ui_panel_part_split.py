@@ -67,12 +67,17 @@ _REPORT_LINE_LIMIT = 24
 def reference_parts(scene):
     """Return (recorded objects, missing names) from the scene property.
 
-    The property stores object names separated by ``|``. A name whose object
-    was deleted (or renamed) is returned in the second list so the operator can
-    say which part is gone instead of silently splitting by fewer parts.
+    The property stores object names. A newline is the separator because an
+    object name cannot contain one; the older format used a vertical bar, which
+    a name *can* contain, so a part called "A|mid" was split into "A" and "mid"
+    and reported as missing. A value with a newline is read as the new format,
+    anything else as the old one, so scenes saved before the change still load.
     """
     raw = scene.mimi_part_split_sources
-    names = [name.strip() for name in raw.split("|") if name.strip()]
+    if "\n" in raw:
+        names = [name.strip() for name in raw.split("\n") if name.strip()]
+    else:
+        names = [name.strip() for name in raw.split("|") if name.strip()]
     parts, missing = [], []
     for name in names:
         obj = bpy.data.objects.get(name)
@@ -85,7 +90,7 @@ def reference_parts(scene):
 
 def set_reference_parts(scene, objects):
     """Record the given objects as the reference part list."""
-    scene.mimi_part_split_sources = "|".join(obj.name for obj in objects)
+    scene.mimi_part_split_sources = "\n".join(obj.name for obj in objects)
 
 
 def target_object(scene, context):
@@ -1030,7 +1035,7 @@ def register():
     # whole state inside the .blend without a custom property group.
     bpy.types.Scene.mimi_part_split_sources = StringProperty(
         name="Reference Parts",
-        description="Object names of the reference parts, separated by a vertical bar",
+        description="Object names of the reference parts, one per line",
         default="",
     )
     bpy.types.Scene.mimi_part_split_target = PointerProperty(

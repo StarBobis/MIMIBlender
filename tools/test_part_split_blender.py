@@ -129,8 +129,8 @@ def make_bar(name, segments=24, half_y=0.5, half_z=0.5):
 
 
 def reserve_reference(scene, objects):
-    """Record the reference list the way the operator does."""
-    scene.mimi_part_split_sources = "|".join(obj.name for obj in objects)
+    """Record the reference list through the same helper the operator uses."""
+    panel.set_reference_parts(scene, objects)
 
 
 def select_objects(objects, active=None):
@@ -382,6 +382,45 @@ class SplitGeometryTests(PartSplitTestCase):
 
         self.assertEqual(0, len(stranger.vertex_groups))
         self.assertNotIn("stranger", scene.mimi_part_split_report)
+
+    def test_reference_names_may_contain_a_vertical_bar(self):
+        # The list used to be stored joined by "|", which a Blender object name
+        # can contain, so a part called "A|mid" was split into two missing
+        # names. The newline separator fixes that.
+        left = make_cube("A|left", (-2.0, 0.0, 0.0), group_name="bone_left")
+        right = make_cube("A|right", (2.0, 0.0, 0.0), group_name="bone_right")
+        target = make_bar("B_bar")
+        scene = self.split_via_operator([left, right], target)
+        parts = [obj for obj in scene.objects
+                 if obj.type == 'MESH' and obj.get(SOURCE_KEY)]
+        self.assertEqual(
+            {"A|left", "A|right"}, {obj[SOURCE_KEY] for obj in parts})
+
+    def test_legacy_bar_separated_list_still_loads(self):
+        left = make_cube("A_left", (-2.0, 0.0, 0.0), group_name="bone_left")
+        right = make_cube("A_right", (2.0, 0.0, 0.0), group_name="bone_right")
+        scene = bpy.context.scene
+        # The spelling a file saved by an earlier version carries.
+        scene.mimi_part_split_sources = "A_left|A_right"
+        parts, missing = panel.reference_parts(scene)
+        self.assertEqual([left, right], parts)
+        self.assertEqual([], missing)
+
+    def test_split_leaves_edit_mode_before_writing_labels(self):
+        # Writing the label attribute while the object is in Edit Mode left the
+        # attribute data detached and raised IndexError.
+        references, target = make_reference_pair()
+        target.shape_key_add(name="Basis", from_mix=False)
+        select_objects([target], active=target)
+        entered = bpy.ops.object.mode_set(mode='EDIT')
+        self.assertIn('FINISHED', entered)
+        scene = bpy.context.scene
+        reserve_reference(scene, references)
+        scene.mimi_part_split_target = target
+        result = bpy.ops.mimi.part_split_split()
+        self.assertIn('FINISHED', result)
+        parts = [obj for obj in scene.objects if obj.get(SOURCE_KEY)]
+        self.assertEqual(3, len(parts))
 
     def test_single_reference_part_without_distance_is_refused(self):
         left = make_cube("A_left", (-2.0, 0.0, 0.0), group_name="bone_left")

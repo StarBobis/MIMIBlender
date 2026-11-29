@@ -913,18 +913,34 @@ def split_by_edit_mode(target, face_part_labels, names, source_names,
     mesh = target.data
     base_name = base_name or target.name
 
-    existing = mesh.attributes.get(LABEL_ATTRIBUTE)
-    if existing is not None:
-        mesh.attributes.remove(existing)
-    attribute = mesh.attributes.new(LABEL_ATTRIBUTE, 'INT', 'FACE')
-    for index, label in enumerate(face_part_labels):
-        attribute.data[index].value = label
-
-    created = []
+    # The label attribute can only be written while the object is in Object
+    # Mode. In a multi-object Edit Mode session Blender keeps the attribute
+    # data detached and every write raises IndexError, so leaving Edit Mode has
+    # to happen before the attribute is created, not after.
     try:
         bpy.ops.object.select_all(action='DESELECT')
     except RuntimeError:
         pass
+    target.select_set(True)
+    bpy.context.view_layer.objects.active = target
+    if bpy.context.mode != 'OBJECT':
+        try:
+            bpy.ops.object.mode_set(mode='OBJECT')
+        except RuntimeError as error:
+            print("[PartSplit] could not leave Edit Mode: %s" % error)
+
+    existing = mesh.attributes.get(LABEL_ATTRIBUTE)
+    if existing is not None:
+        mesh.attributes.remove(existing)
+    attribute = mesh.attributes.new(LABEL_ATTRIBUTE, 'INT', 'FACE')
+    if len(attribute.data) != len(face_part_labels):
+        raise RuntimeError(
+            "the mesh has %d faces but %d labels were supplied"
+            % (len(attribute.data), len(face_part_labels)))
+    for index, label in enumerate(face_part_labels):
+        attribute.data[index].value = label
+
+    created = []
     target.select_set(True)
     bpy.context.view_layer.objects.active = target
 
