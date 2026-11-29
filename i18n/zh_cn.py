@@ -1613,7 +1613,6 @@ TRANSLATIONS_ZH_CN = {
     "No split part carries a reference source yet. Split a model first.": "还没有带来源标记的切分部件。请先切分。",
     "No target mesh is available.": "没有可用的目标网格。",
     "One part has no border to find.": "只有一个部件，没有边界可算。",
-    "One reference part is recorded, so the result is that part plus a rest part.": "只记录了一个参考部件，结果就是该部件加一个其余部件。",
     "Only one reference part is selected, so every vertex would belong to it. Select the other parts, or raise the maximum distance above zero.": "只选到一个参考部件，所有顶点都会归给它。请把其它部件也选上，或把最大距离设成大于 0。",
     "Only one reference part was recorded, so every vertex would belong to it and the split would return the target unchanged.": "只记录了一个参考部件，所有顶点都会归给它，切分结果与目标原样相同。",
     "Only one reference part was recorded. Record the other parts, or raise the maximum distance above zero.": "只记录了一个参考部件。请记录其它部件，或把最大距离设成大于 0。",
@@ -1672,4 +1671,5 @@ TRANSLATIONS_ZH_CN = {
     "  {name} keeps its own {count} group(s)": "  {name} 保留自身 {count} 个顶点组",
     "Parts without a reference source keep their own groups.": "没有参考来源的部件会保留自己的顶点组。",
     "(rest part)": "（其余部分）",
+    "One reference part is recorded, so the plan is that part plus a rest part.": "只记录了一个参考部件，因此计划就是该部件加一个其余部件。",
 }

@@ -434,8 +434,8 @@ class CheckReferenceAndTarget(I18nOperator):
         lines.append("")
         if plan["single"]:
             lines.append(tr(
-                "One reference part is recorded, so the result is that part "
-                "plus a rest part."))
+                "One reference part is recorded, so the plan is that part plus "
+                "a rest part."))
         elif analysis["empty_parts"]:
             lines.append(tr("These reference parts received no face: {names}").format(
                 names=", ".join(analysis["empty_parts"])))
@@ -1014,8 +1014,8 @@ def register():
         name="Maximum Distance",
         description=(
             "Vertices whose nearest reference part is farther than this are "
-            "counted in the report; with exactly one reference part they are "
-            "also moved into the rest part. Zero disables the rule"
+            "counted in the report. With exactly one reference part they are "
+            "labelled as the rest part. Zero disables the rule"
         ),
         default=0.0,
         min=0.0,
