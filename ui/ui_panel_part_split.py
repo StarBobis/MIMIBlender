@@ -539,7 +539,7 @@ def _run_split(context, report_callback):
         # split. Calling it "(no weights)" contradicted the transfer section
         # below, which says the part keeps its own groups, so the label now
         # names what it really is.
-        source_label = entry["source"] or tr("(rest part, keeps its own groups)")
+        source_label = entry["source"] or tr("(rest part)")
         lines.append("  {name}  {vertices} v  {faces} f  <- {source}".format(
             name=entry["name"],
             vertices=entry["vertices"],
@@ -547,10 +547,12 @@ def _run_split(context, report_callback):
             source=source_label,
         ))
 
-    # The rest entry of a single-part plan is not a reference part, so it must
-    # never be reported as one that received no part.
-    reference_names = [name for name in plan["names"]
-                       if name != part_split_utils.REST_PART_NAME]
+    # The rest entry of a single-part plan has no reference source, and that
+    # flag — not the literal name — decides which entries are real reference
+    # parts. A user is free to name a part "rest"; filtering by name would
+    # silently drop it from this report.
+    reference_names = [name for index, name in enumerate(plan["names"])
+                       if plan["source_names"][index]]
     occupied = {entry["source"] for entry in summary if entry["source"]}
     empty = [name for name in reference_names if name not in occupied]
     if empty:

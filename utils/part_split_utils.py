@@ -257,12 +257,15 @@ def _finish_label(best_index, distance, max_distance, rest_class, far_count):
     """Apply the maximum-distance rule to one already matched vertex.
 
     Returns the final label and the updated count of vertices that sit farther
-    away than the user allowed. With a rest class those vertices belong to the
-    "everything else" part on purpose, so they are not counted as far.
+    away than the user allowed. A vertex moved into the rest class is still
+    beyond that distance, so it is counted as well: the report has to agree
+    with the rest part it produces, and "0 vertices beyond the maximum
+    distance" next to a rest part full of far vertices is exactly the kind of
+    contradiction a user cannot act on.
     """
     if max_distance > 0.0 and distance > max_distance:
         if rest_class is not None:
-            return rest_class, far_count
+            return rest_class, far_count + 1
         return best_index, far_count + 1
     return best_index, far_count
 
@@ -972,6 +975,13 @@ def split_by_edit_mode(target, face_part_labels, names, source_names,
         attribute_of_part = obj.data.attributes.get(LABEL_ATTRIBUTE)
         if attribute_of_part is not None:
             obj.data.attributes.remove(attribute_of_part)
+        # Blender copies custom properties with the separated object, so a part
+        # cut from an earlier split result would keep that old source name.
+        # A stale source makes a rest part look weightable and sends it through
+        # a transfer meant for a part that really has a reference. Clearing it
+        # first makes the name below the only source of truth.
+        if SOURCE_KEY in obj.keys():
+            del obj[SOURCE_KEY]
         if source_names[part_index]:
             obj[SOURCE_KEY] = source_names[part_index]
         new_name = part_name(name_format, base_name,

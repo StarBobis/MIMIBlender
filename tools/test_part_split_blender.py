@@ -303,6 +303,52 @@ class SplitGeometryTests(PartSplitTestCase):
         # The virtual rest entry must never be listed as an empty reference.
         self.assertNotIn("received no part: rest", report)
 
+    def test_resplit_does_not_inherit_a_stale_source(self):
+        # A part cut from an earlier split carries a source name. Blender copies
+        # custom properties when the Edit Mode path separates a mesh, so without
+        # clearing them the rest part would inherit that name and be treated as
+        # a part that really has a reference.
+        left = make_cube("A_left", (-2.0, 0.0, 0.0), group_name="bone_left")
+        target = make_bar("B_bar")
+        target.shape_key_add(name="Basis", from_mix=False)
+        target[split_utils.SOURCE_KEY] = "A_left"
+        scene = bpy.context.scene
+        scene.mimi_part_split_max_distance = 1.6
+        self.split_via_operator([left], target)
+
+        parts = [obj for obj in scene.objects
+                 if obj.type == 'MESH' and obj.get(split_utils.BASE_KEY)]
+        rest = [obj for obj in parts if not obj.get(SOURCE_KEY)]
+        self.assertEqual(1, len(rest))
+        self.assertFalse(rest[0].get(split_utils.SOURCE_KEY))
+
+    def test_far_count_matches_the_rest_part(self):
+        # Every rest vertex is beyond the maximum distance, so the report has to
+        # count them; saying "0 vertices beyond the maximum distance" next to a
+        # rest part is a contradiction a user cannot act on.
+        left = make_cube("A_left", (-2.0, 0.0, 0.0), group_name="bone_left")
+        target = make_bar("B_bar")
+        scene = bpy.context.scene
+        scene.mimi_part_split_max_distance = 1.6
+        reference = [split_utils.ReferencePart(left)]
+        positions = split_utils.object_positions(target)
+        labels, far = split_utils.label_vertices(
+            positions, reference, split_utils.MATCH_SURFACE, 1.6, 1)
+        rest_vertices = sum(1 for label in labels if label == 1)
+        self.assertGreater(rest_vertices, 0)
+        self.assertEqual(rest_vertices, far)
+
+    def test_a_reference_named_rest_is_still_reported(self):
+        # The rest entry is identified by its missing source, not by its name,
+        # so a real part that happens to be called "rest" must still show up.
+        far_part = make_cube("rest", (40.0, 0.0, 0.0), group_name="bone_rest")
+        near_part = make_cube("A_near", (0.0, 0.0, 0.0), group_name="bone_near")
+        target = make_bar("B_bar")
+        scene = self.split_via_operator([far_part, near_part], target)
+        report = scene.mimi_part_split_report
+        self.assertIn("received no part", report)
+        self.assertIn("rest", report)
+
     def test_single_reference_part_without_distance_is_refused(self):
         left = make_cube("A_left", (-2.0, 0.0, 0.0), group_name="bone_left")
         target = make_bar("B_bar")
