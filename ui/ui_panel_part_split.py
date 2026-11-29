@@ -89,16 +89,21 @@ def reference_parts(scene):
                 and all(isinstance(item, str) for item in decoded)):
             names = decoded
     if names is None:
-        # Old plain text. Both a newline and a vertical bar can appear inside an
-        # object name, so every reading is scored and the best one is kept.
+        # Old plain text, which is ambiguous by nature: a value like "A|B" is
+        # both a valid single object name and a valid two-part list, and no
+        # stored text can say which one the writer meant. The fallback scores
+        # every reading by how many of its names resolve to mesh objects and
+        # keeps the best one, with an earlier candidate winning a tie:
         #
-        # Scoring, in order:
-        # 1. a reading whose names all resolve to mesh objects wins;
-        # 2. between two complete readings the whole-string one wins, because a
-        #    single part whose name contains a separator is exactly the case a
-        #    split reading destroys;
-        # 3. when nothing resolves completely, the reading that resolves the
-        #    most meshes wins, so one renamed part does not throw away the rest.
+        #   candidates   whole string, then newline split, then bar split
+        #   score        number of names that resolve to a mesh object
+        #   tie          the earlier candidate wins
+        #
+        # In practice a plain text list of several parts resolves more meshes
+        # than the joined string does, and a single name containing a separator
+        # resolves only as the whole string, so both real cases come out right.
+        # The case that cannot be decided is a scene that really holds a mesh
+        # named "A|B" *and* meshes "A" and "B"; the split reading then wins.
         candidates = []
         whole = raw.strip()
         if whole:
