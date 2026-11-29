@@ -324,11 +324,11 @@ class SplitGeometryTests(PartSplitTestCase):
 
     def test_far_count_matches_the_rest_labels(self):
         # The reported count is a vertex count from the matching step. It equals
-        # the number of vertices assigned to the rest class, not the vertex
-        # count of the rest part object: the object is built from face votes and
-        # the island merge, which both move vertices around. The report says
-        # "vertices beyond the maximum distance", so this is the number it must
-        # show.
+        # the number of vertices assigned to the rest class. It says nothing
+        # about the vertex count of the rest object: that object is rebuilt from
+        # face votes and the island merge, so the two can agree or differ. The
+        # report labels the number as "vertices beyond the maximum distance",
+        # which is exactly the matching-step count.
         left = make_cube("A_left", (-2.0, 0.0, 0.0), group_name="bone_left")
         target = make_bar("B_bar")
         scene = bpy.context.scene

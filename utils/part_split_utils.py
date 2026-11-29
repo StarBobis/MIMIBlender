@@ -261,8 +261,9 @@ def _finish_label(best_index, distance, max_distance, rest_class, far_count):
     beyond that distance, so it is counted as well; otherwise the report would
     claim "0 vertices beyond the maximum distance" while the rest part it just
     produced is entirely made of them. The count is a vertex count from this
-    matching step, so it is the number reported, not the vertex count of the
-    rest object, which face votes and the island merge change afterwards.
+    matching step, and it does not promise anything about the rest object: face
+    votes and the island merge rebuild that object afterwards, so the two
+    numbers can agree or differ.
     """
     if max_distance > 0.0 and distance > max_distance:
         if rest_class is not None:
