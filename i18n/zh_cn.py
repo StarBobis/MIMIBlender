@@ -1672,4 +1672,5 @@ TRANSLATIONS_ZH_CN = {
     "Parts without a reference source keep their own groups.": "没有参考来源的部件会保留自己的顶点组。",
     "(rest part)": "（其余部分）",
     "One reference part is recorded, so the plan is that part plus a rest part.": "只记录了一个参考部件，因此计划就是该部件加一个其余部件。",
+    "A maximum distance above zero makes a single part usable.": "把最大距离设为大于 0 时，单个部件也可以使用。",
 }

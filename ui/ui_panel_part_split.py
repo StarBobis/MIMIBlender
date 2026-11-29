@@ -833,9 +833,9 @@ class MIMIPanelPartSplit(bpy.types.Panel):
         if not ready:
             hint = box.column(align=True)
             hint.alert = True
-            hint.label(text=tr(
-                "Fewer than two reference parts cannot produce a border."),
-                icon='INFO')
+            hint.label(text=tr("Fewer than two reference parts cannot produce a border."),
+                       icon='INFO')
+            hint.label(text=tr("A maximum distance above zero makes a single part usable."))
 
         # -- Reference parts ---------------------------------------------
         box = layout.box()
@@ -853,7 +853,10 @@ class MIMIPanelPartSplit(bpy.types.Panel):
             for index, part in enumerate(parts):
                 column.label(text="{index}. {name}".format(
                     index=index + 1, name=part.name), icon='MESH_DATA')
-            if len(parts) < 2:
+            if len(parts) < 2 and scene.mimi_part_split_max_distance <= 0.0:
+                # A single part is only useless without a distance: with one the
+                # operator cuts the part plus a rest part, so the warning must
+                # not claim the opposite of what the button would do.
                 warning = box.column(align=True)
                 warning.alert = True
                 warning.label(text=tr("One part has no border to find."), icon='ERROR')
