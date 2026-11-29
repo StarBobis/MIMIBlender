@@ -826,7 +826,15 @@ class MIMIPanelPartSplit(bpy.types.Panel):
         usable = has_reference and (reference_in_selection >= 2
                                     or max_distance > 0.0)
         active_is_target = active is not None and active in selection
-        ready = active_is_target and usable
+        target = scene.mimi_part_split_target or active
+        target_has_faces = (target is not None and target.type == 'MESH'
+                            and len(target.data.polygons) > 0)
+        # The panel reports what the operator's execute path would accept, not
+        # only what its poll allows: poll is a coarse "two meshes selected"
+        # guard, while execute also refuses a missing distance, a target that is
+        # not active and a target without faces. Showing "ready" for a state the
+        # button then rejects is the failure this mirrors.
+        ready = active_is_target and usable and target_has_faces
         row = box.row()
         row.alert = not ready
         row.label(
@@ -851,9 +859,13 @@ class MIMIPanelPartSplit(bpy.types.Panel):
                     text=tr("Fewer than two reference parts need a maximum distance."),
                     icon='INFO')
             else:
-                hint.label(
-                    text=tr("Click the target model last so it becomes active."),
-                    icon='INFO')
+                if not active_is_target:
+                    hint.label(
+                        text=tr("Select the target model and click it last."),
+                        icon='INFO')
+                else:
+                    hint.label(text=tr("The target mesh has no face."),
+                               icon='INFO')
 
         # -- Reference parts ---------------------------------------------
         box = layout.box()

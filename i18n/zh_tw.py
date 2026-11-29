@@ -1678,5 +1678,5 @@ TRANSLATIONS_ZH_TW = {
     "One reference part is recorded, so the plan is that part plus a rest part.": "只記錄了一個參考部件，因此計畫就是該部件加一個其餘部件。",
     "Select at least one reference part.": "請至少選中一個參考部件。",
     "Fewer than two reference parts need a maximum distance.": "參考部件少於兩個時，需要把最大距離設為大於 0。",
-    "Click the target model last so it becomes active.": "最後再點一下目標模型，讓它成為活動物件。",
+    "Select the target model and click it last.": "選中目標模型，並最後點擊它。",
 }
