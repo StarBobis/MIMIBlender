@@ -1672,4 +1672,7 @@ TRANSLATIONS_ZH_TW = {
     "mesh copy": "網格複製",
     "Groups no reference part owns are removed.": "不屬於任何參考部件的頂點組會被移除。",
     "  ({count} group(s) that no reference part owns removed)": "（移除了 {count} 個不屬於任何參考部件的頂點組）",
+    "  {name} has no weight source": "  {name} 沒有權重來源",
+    "  {name} keeps its own {count} group(s)": "  {name} 保留自身 {count} 個頂點組",
+    "Parts without a reference source keep their own groups.": "沒有參考來源的部件會保留自己的頂點組。",
 }

@@ -570,6 +570,7 @@ def refine_vertex_labels(mesh, positions, parts, labels, passes=8,
     # inside a region small enough to be a real small part or a fragment. A
     # large part is left alone so its rim can still be straightened.
     locked_vertices = []
+    locked_fields = None
     if lock_ratio > 0.0 and len(band_vertices) and lock_region_scale > 0:
         own_distance = matrix[label_array, index].copy()
         others = matrix.copy()
@@ -584,8 +585,12 @@ def refine_vertex_labels(mesh, positions, parts, labels, passes=8,
                       & small)
         locked_vertices = numpy.nonzero(strong)[0]
         if len(locked_vertices):
-            matrix[:, locked_vertices] = _FAR_DISTANCE
-            matrix[label_array[locked_vertices], locked_vertices] = 0.0
+            # Keep the true distance values. Writing a large constant into the
+            # other parts instead would make the lock spread: the averaging
+            # pass would push that constant into the neighbours and grow the
+            # locked region far beyond the vertices it was meant to protect
+            # (measured: an island of 48 faces ballooned to 276).
+            locked_fields = matrix[:, locked_vertices].copy()
 
     for _pass in range(passes):
         updated = matrix.copy()
@@ -599,9 +604,8 @@ def refine_vertex_labels(mesh, positions, parts, labels, passes=8,
             updated[part_index, band_vertices] = smoothed[band_vertices]
         # The locked vertices are restored after every pass; otherwise a single
         # averaging step would soften the constraint they stand for.
-        if len(locked_vertices):
-            updated[:, locked_vertices] = _FAR_DISTANCE
-            updated[label_array[locked_vertices], locked_vertices] = 0.0
+        if locked_fields is not None:
+            updated[:, locked_vertices] = locked_fields
         matrix = updated
 
     refined = numpy.argmin(matrix, axis=0).astype(numpy.int64)
@@ -848,9 +852,12 @@ def split_by_copy(target, labels, names, source_names, name_format,
         new_object.matrix_world = target.matrix_world.copy()
         # bmesh keeps the deform weights of the copied mesh, but vertex groups
         # are stored on the object and a fresh object starts with none. Without
-        # this the weights would point at group indices that do not exist, and
-        # anything that reads or cleans weights would raise IndexError. The
-        # names are copied in order so the indices stay aligned.
+        # this the weights would point at group indices that do not exist. That
+        # only breaks the weight cleanup when the target owns more groups than
+        # the part ends up with, which is exactly the case of a replacement
+        # model that arrives with its own rig, so the failure looked
+        # intermittent on a target that owns a single unneeded group. The names
+        # are copied in order so the indices stay aligned.
         for group in target.vertex_groups:
             new_object.vertex_groups.new(name=group.name)
         if source_names[part_index]:

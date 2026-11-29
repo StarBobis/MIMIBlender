@@ -493,8 +493,12 @@ class SmallPartTests(PartSplitTestCase):
         return obj
 
     def make_plate_with_island(self):
+        # The island must stay small enough to fall under the lock guard's
+        # region limit (three times the island limit, so 60 vertices by
+        # default). A 0.2 island covers about 81 target vertices and the guard
+        # would never fire, which silently turns the test below into a no-op.
         plate = self.plane_object("A_plate", 1.0, 20, 0.05)
-        island = self.plane_object("A_island", 0.2, 4, 0.02)
+        island = self.plane_object("A_island", 0.1, 5, 0.02)
         target = self.plane_object("B_plane", 1.0, 40, 0.0)
         return [plate, island], target
 
@@ -511,17 +515,28 @@ class SmallPartTests(PartSplitTestCase):
         raw_island = sum(1 for label in raw if label == 1)
         self.assertGreater(raw_island, 0)
 
+        # The fixture must really reach the guard: a mask of zero would make
+        # the comparison below meaningless.
+        edges = split_utils.mesh_edges(target.data)
+        small = split_utils.small_region_mask(edges, vertex_labels, 60)
+        self.assertGreater(int(small.sum()), 0, "fixture never reaches the lock guard")
+
+        # Sixteen passes is where the unguarded run starts eating the island
+        # (measured 44 -> 28 faces); at the default eight both runs agree, so a
+        # test at the default would not distinguish the guard from no guard.
         unlocked = split_utils.build_face_labels(
             target.data, positions, reference, vertex_labels,
-            smoothing=8, merge_islands=False, lock_ratio=0.0)
+            smoothing=16, merge_islands=False, lock_ratio=0.0)
         locked = split_utils.build_face_labels(
             target.data, positions, reference, vertex_labels,
-            smoothing=8, merge_islands=False, lock_ratio=0.5)
+            smoothing=16, merge_islands=False, lock_ratio=0.5)
 
-        # The guard must keep at least as much of the island as no guard does,
-        # and it must keep the island alive.
-        self.assertGreaterEqual(self.island_faces(locked), self.island_faces(unlocked))
-        self.assertGreater(self.island_faces(locked), 0)
+        # With the mask non-empty the guard must actually change the outcome:
+        # it keeps most of the island while the unguarded pass erodes it. The
+        # guard cannot keep all of it, because the rim vertices of the island
+        # are the ones whose distance advantage is smallest.
+        self.assertGreater(self.island_faces(locked), self.island_faces(unlocked))
+        self.assertGreaterEqual(self.island_faces(locked), raw_island * 0.8)
 
 
 class BorderQualityTests(PartSplitTestCase):

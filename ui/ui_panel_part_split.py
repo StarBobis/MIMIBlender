@@ -575,7 +575,18 @@ def _transfer_all(context, objects, report_lines):
     for obj in objects:
         source_name = obj.get(part_split_utils.SOURCE_KEY) or ""
         if not source_name:
+            # A part without a reference source is the "rest" of a single-part
+            # split. It is not a game part, so its own vertex groups are left
+            # alone on purpose; the report says so instead of pretending the
+            # part carries no weights.
             skipped += 1
+            if obj.vertex_groups:
+                report_lines.append(
+                    tr("  {name} keeps its own {count} group(s)").format(
+                        name=obj.name, count=len(obj.vertex_groups)))
+            else:
+                report_lines.append(tr("  {name} has no weight source").format(
+                    name=obj.name))
             continue
         source = bpy.data.objects.get(source_name)
         if source is None or source.type != 'MESH':
@@ -890,6 +901,8 @@ class MIMIPanelPartSplit(bpy.types.Panel):
         # only accepts the reference bone names. Saying so before the click
         # keeps a user from losing a working rig without warning.
         box.label(text=tr("Groups no reference part owns are removed."), icon='INFO')
+        box.label(text=tr("Parts without a reference source keep their own groups."),
+                  icon='BLANK1')
 
         # -- Audit --------------------------------------------------------
         box = layout.box()
