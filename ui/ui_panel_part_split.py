@@ -130,12 +130,10 @@ def reference_parts(scene):
                     names = candidate
                     break
         else:
-            for index, candidate in enumerate(candidates):
-                if len(candidate) == len(candidates[-1]):
-                    names = candidates[-1]
-                    break
-        if names is None:
-            names = candidates[-1] if candidates else []
+            # Nothing resolves, so the report should name what was actually
+            # stored rather than a split that the writer never intended. This
+            # keeps the tie rule above true for the zero-score case as well.
+            names = candidates[0] if candidates else []
 
     parts, missing = [], []
     for name in names:
