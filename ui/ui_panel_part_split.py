@@ -90,10 +90,15 @@ def reference_parts(scene):
             names = decoded
     if names is None:
         # Old plain text. Both a newline and a vertical bar can appear inside an
-        # object name, so the two readings are tried and the one whose names all
-        # resolve is kept. A stored text list cannot be unambiguous, but this
-        # recovers every case where the objects still exist.
+        # object name, so every reading is tried and the first one whose names
+        # all resolve is kept. The whole string is tried first: a single part
+        # whose name contains a separator is exactly the case a split reading
+        # destroys, and a plain text list of several parts cannot have a name
+        # equal to the joined string unless the scene really holds one.
         candidates = []
+        whole = raw.strip()
+        if whole:
+            candidates.append([whole])
         if "\n" in raw:
             candidates.append([name.strip() for name in raw.split("\n")
                                if name.strip()])
@@ -110,7 +115,7 @@ def reference_parts(scene):
                 names = candidate
                 break
         if names is None:
-            names = candidates[0] if candidates else []
+            names = candidates[-1] if candidates else []
 
     parts, missing = [], []
     for name in names:
