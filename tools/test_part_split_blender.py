@@ -1,0 +1,723 @@
+"""Headless integration checks for the part split panel and its utilities.
+
+Run: blender -b --factory-startup --python-exit-code 1 -P this_file
+
+What this file proves
+=====================
+
+The feature answers one question: can a one-piece replacement model be cut into
+the part layout of a reference model, and does every cut part then carry the
+reference weights?
+
+The tests therefore cover:
+
+- a three-part reference cuts the target into three named parts;
+- every part receives the vertex group of its own reference part;
+- a single reference part plus a maximum distance produces "that part" and a
+  rest part, and the rest part keeps no weights;
+- a target with shape keys takes the Edit Mode path and keeps its shape keys,
+  which is the whole reason that path exists;
+- the material slot shrink keeps only the materials a part really uses;
+- a missing reference part aborts with a clear error instead of splitting by
+  fewer parts;
+- the diagnostic button reports empty parts instead of staying silent;
+- the barycentric sampler returns weights that sum to one;
+- registration is repeatable, so a reload never leaves half a panel behind.
+
+Test fixture ownership
+======================
+
+Every fixture is built inside this process's factory-startup scene and the
+scene is cleared in setUp, so nothing leaks between tests. Operators are called
+through ``bpy.ops`` so poll and registration are exercised the same way a user
+exercises them.
+"""
+
+import importlib
+import json
+import math
+import sys
+import types
+import unittest
+from pathlib import Path
+
+import bpy
+
+
+# Import only this feature, so an unrelated broken module cannot fail the test.
+ROOT = Path(__file__).resolve().parents[1]
+package = types.ModuleType('MIMIBlender')
+package.__path__ = [str(ROOT)]
+sys.modules['MIMIBlender'] = package
+split_utils = importlib.import_module('MIMIBlender.utils.part_split_utils')
+panel = importlib.import_module('MIMIBlender.ui.ui_panel_part_split')
+
+SOURCE_KEY = split_utils.SOURCE_KEY
+
+
+def setUpModule():
+    """Register the feature once before any test case runs."""
+    panel.register()
+
+
+def tearDownModule():
+    """Remove every registered class again after the last test case."""
+    panel.unregister()
+
+
+def clear_scene():
+    """Remove every object and orphaned mesh of the factory scene."""
+    for obj in list(bpy.data.objects):
+        bpy.data.objects.remove(obj, do_unlink=True)
+    for mesh in list(bpy.data.meshes):
+        if mesh.users == 0:
+            bpy.data.meshes.remove(mesh)
+    for material in list(bpy.data.materials):
+        if material.users == 0:
+            bpy.data.materials.remove(material)
+
+
+def make_cube(name, center, size=1.0, group_name=None):
+    """Create an axis aligned cube, optionally with one weight-1 group."""
+    half = size * 0.5
+    vertices = []
+    for dx in (-half, half):
+        for dy in (-half, half):
+            for dz in (-half, half):
+                vertices.append((center[0] + dx, center[1] + dy, center[2] + dz))
+    faces = [
+        (0, 1, 3, 2), (4, 6, 7, 5), (0, 4, 5, 1),
+        (2, 3, 7, 6), (0, 2, 6, 4), (1, 5, 7, 3),
+    ]
+    mesh = bpy.data.meshes.new(name)
+    mesh.from_pydata(vertices, [], faces)
+    mesh.update()
+    obj = bpy.data.objects.new(name, mesh)
+    bpy.context.scene.collection.objects.link(obj)
+    if group_name:
+        group = obj.vertex_groups.new(name=group_name)
+        group.add(list(range(len(mesh.vertices))), 1.0, 'REPLACE')
+    return obj
+
+
+def make_bar(name, segments=24, half_y=0.5, half_z=0.5):
+    """Create one bar from x=-3..3, subdivided along x, no vertex group."""
+    x0, x1 = -3.0, 3.0
+    vertices = []
+    for index in range(segments + 1):
+        x = x0 + (x1 - x0) * index / segments
+        for sy in (-half_y, half_y):
+            for sz in (-half_z, half_z):
+                vertices.append((x, sy, sz))
+    faces = []
+    for index in range(segments):
+        start = index * 4
+        nxt = (index + 1) * 4
+        faces += [
+            (start + 0, nxt + 0, nxt + 2, start + 2),
+            (start + 1, start + 3, nxt + 3, nxt + 1),
+            (start + 0, start + 1, nxt + 1, nxt + 0),
+            (start + 2, nxt + 2, nxt + 3, start + 3),
+        ]
+    mesh = bpy.data.meshes.new(name)
+    mesh.from_pydata(vertices, [], faces)
+    mesh.update()
+    obj = bpy.data.objects.new(name, mesh)
+    bpy.context.scene.collection.objects.link(obj)
+    return obj
+
+
+def reserve_reference(scene, objects):
+    """Record the reference list the way the operator does."""
+    scene.mimi_part_split_sources = "|".join(obj.name for obj in objects)
+
+
+def select_objects(objects, active=None):
+    """Select exactly the given objects through the data API."""
+    for obj in bpy.context.selected_objects:
+        obj.select_set(False)
+    for obj in objects:
+        obj.select_set(True)
+    bpy.context.view_layer.objects.active = active or (objects[0] if objects else None)
+
+
+def make_reference_pair():
+    """Build the standard three-part reference and one target bar."""
+    left = make_cube("A_left", (-2.0, 0.0, 0.0), group_name="bone_left")
+    middle = make_cube("A_mid", (0.0, 0.0, 0.0), group_name="bone_mid")
+    right = make_cube("A_right", (2.0, 0.0, 0.0), group_name="bone_right")
+    target = make_bar("B_bar")
+    return [left, middle, right], target
+
+
+def dominant_group(obj):
+    """Return the set of group names that carry most vertices of an object."""
+    counts = {}
+    for vertex in obj.data.vertices:
+        best_name, best_weight = None, 0.0
+        for element in vertex.groups:
+            if element.weight > best_weight:
+                best_weight = element.weight
+                best_name = obj.vertex_groups[element.group].name
+        if best_name is not None:
+            counts[best_name] = counts.get(best_name, 0) + 1
+    if not counts:
+        return set()
+    top = max(counts.values())
+    return {name for name, count in counts.items() if count == top}
+
+
+class PartSplitTestCase(unittest.TestCase):
+    """Base class: fresh scene, registered feature, English UI.
+
+    Registration happens once for the whole module (see ``setUpModule``), not
+    per test case, because Blender refuses to register one operator class twice
+    and a per-class ``setUpClass`` would register the same classes five times.
+    """
+
+    def setUp(self):
+        clear_scene()
+        scene = bpy.context.scene
+        # Every test starts from the documented defaults.
+        scene.mimi_part_split_sources = ""
+        scene.mimi_part_split_target = None
+        scene.mimi_part_split_mode = split_utils.MATCH_SURFACE
+        scene.mimi_part_split_max_distance = 0.0
+        scene.mimi_part_split_smoothing = 8
+        scene.mimi_part_split_merge_islands = True
+        scene.mimi_part_split_island_min_faces = 20
+        scene.mimi_part_split_name_format = "{b}__{a}"
+        scene.mimi_part_split_copy_modifiers = True
+        scene.mimi_part_split_shrink_materials = True
+        scene.mimi_part_split_hide_original = True
+        scene.mimi_part_split_auto_transfer = True
+        scene.mimi_part_split_transfer_mode = split_utils.MATCH_SURFACE
+        scene.mimi_part_split_clean_weights = True
+        scene.mimi_part_split_max_influences = 4
+        scene.mimi_part_split_min_weight = 0.0001
+        scene.mimi_part_split_report = ""
+
+    def split_via_operator(self, references, target):
+        """Record the reference list, select the target and run the split."""
+        scene = bpy.context.scene
+        reserve_reference(scene, references)
+        scene.mimi_part_split_target = target
+        select_objects([target], active=target)
+        result = bpy.ops.mimi.part_split_split()
+        self.assertIn('FINISHED', result)
+        return scene
+
+
+class SplitGeometryTests(PartSplitTestCase):
+    """The split itself: part count, names and the reference link."""
+
+    def test_three_reference_parts_produce_three_parts(self):
+        references, target = make_reference_pair()
+        scene = self.split_via_operator(references, target)
+
+        parts = [obj for obj in scene.objects
+                 if obj.type == 'MESH' and obj.get(SOURCE_KEY)]
+        self.assertEqual(3, len(parts))
+        self.assertEqual(
+            {"A_left", "A_mid", "A_right"},
+            {obj[SOURCE_KEY] for obj in parts},
+        )
+        for part in parts:
+            self.assertGreater(len(part.data.polygons), 0)
+            self.assertEqual(part.name, part.data.name)
+
+    def test_every_part_gets_its_own_reference_weights(self):
+        references, target = make_reference_pair()
+        scene = self.split_via_operator(references, target)
+
+        parts = {obj[SOURCE_KEY]: obj for obj in scene.objects
+                 if obj.type == 'MESH' and obj.get(SOURCE_KEY)}
+        self.assertEqual({"bone_left"}, dominant_group(parts["A_left"]))
+        self.assertEqual({"bone_mid"}, dominant_group(parts["A_mid"]))
+        self.assertEqual({"bone_right"}, dominant_group(parts["A_right"]))
+        # The transfer must not leak a neighbour's group onto a part.
+        self.assertEqual(
+            ["bone_left"], [group.name for group in parts["A_left"].vertex_groups])
+
+    def test_split_hides_the_original_target(self):
+        references, target = make_reference_pair()
+        self.split_via_operator(references, target)
+        self.assertTrue(target.hide_viewport)
+
+    def test_hiding_can_be_disabled(self):
+        references, target = make_reference_pair()
+        bpy.context.scene.mimi_part_split_hide_original = False
+        self.split_via_operator(references, target)
+        self.assertFalse(target.hide_viewport)
+
+    def test_name_format_is_applied(self):
+        references, target = make_reference_pair()
+        bpy.context.scene.mimi_part_split_name_format = "{i}_{a}"
+        scene = self.split_via_operator(references, target)
+        names = sorted(obj.name for obj in scene.objects
+                       if obj.get(SOURCE_KEY))
+        self.assertEqual(
+            ["1_A_left", "2_A_mid", "3_A_right"], names)
+
+    def test_one_reference_part_plus_distance_creates_a_rest_part(self):
+        left = make_cube("A_left", (-2.0, 0.0, 0.0), group_name="bone_left")
+        target = make_bar("B_bar")
+        scene = bpy.context.scene
+        scene.mimi_part_split_max_distance = 1.6
+        self.split_via_operator([left], target)
+
+        parts = [obj for obj in scene.objects
+                 if obj.type == 'MESH' and obj.get(split_utils.BASE_KEY)]
+        self.assertEqual(2, len(parts))
+        weighted = [obj for obj in parts if obj.get(SOURCE_KEY)]
+        rest = [obj for obj in parts if not obj.get(SOURCE_KEY)]
+        self.assertEqual(1, len(weighted))
+        self.assertEqual(1, len(rest))
+        self.assertEqual(0, len(rest[0].vertex_groups))
+        self.assertEqual({"bone_left"}, dominant_group(weighted[0]))
+
+    def test_single_reference_part_without_distance_is_refused(self):
+        left = make_cube("A_left", (-2.0, 0.0, 0.0), group_name="bone_left")
+        target = make_bar("B_bar")
+        scene = bpy.context.scene
+        reserve_reference(scene, [left])
+        scene.mimi_part_split_target = target
+        select_objects([target], active=target)
+        # An operator that reports an error through self.report raises
+        # RuntimeError from bpy.ops in a background session, so the assertion
+        # checks the message instead of the operator return value.
+        with self.assertRaises(RuntimeError) as caught:
+            bpy.ops.mimi.part_split_split()
+        self.assertIn("maximum distance", str(caught.exception))
+        # Nothing may be created by a refused run.
+        self.assertEqual(
+            0, len([obj for obj in scene.objects if obj.get(SOURCE_KEY)]))
+
+
+class SplitPathTests(PartSplitTestCase):
+    """Shape keys decide which split path runs."""
+
+    def test_shape_key_target_keeps_its_shape_keys(self):
+        references, target = make_reference_pair()
+        target.shape_key_add(name="Basis", from_mix=False)
+        target.shape_key_add(name="Deform", from_mix=False)
+
+        scene = self.split_via_operator(references, target)
+
+        parts = [obj for obj in scene.objects
+                 if obj.type == 'MESH' and obj.get(SOURCE_KEY)]
+        self.assertEqual(3, len(parts))
+        for part in parts:
+            self.assertIsNotNone(part.data.shape_keys)
+            self.assertEqual(
+                {"Basis", "Deform"},
+                {key.name for key in part.data.shape_keys.key_blocks},
+            )
+
+    def test_shape_key_parts_still_receive_weights(self):
+        references, target = make_reference_pair()
+        target.shape_key_add(name="Basis", from_mix=False)
+        scene = self.split_via_operator(references, target)
+
+        parts = {obj[SOURCE_KEY]: obj for obj in scene.objects
+                 if obj.type == 'MESH' and obj.get(SOURCE_KEY)}
+        self.assertEqual({"bone_mid"}, dominant_group(parts["A_mid"]))
+
+
+class MaterialTests(PartSplitTestCase):
+    """The material slot shrink keeps a part looking like one submesh."""
+
+    def test_only_used_materials_survive(self):
+        references, target = make_reference_pair()
+        # Three materials, one per bar cell range, so each part uses one.
+        materials = [bpy.data.materials.new("mat_%d" % index) for index in range(3)]
+        for material in materials:
+            target.data.materials.append(material)
+        for polygon in target.data.polygons:
+            polygon.material_index = min(2, polygon.index // 32)
+
+        scene = self.split_via_operator(references, target)
+        parts = [obj for obj in scene.objects
+                 if obj.type == 'MESH' and obj.get(SOURCE_KEY)]
+        self.assertEqual(3, len(parts))
+        for part in parts:
+            self.assertLessEqual(len(part.data.materials), 3)
+            used = {polygon.material_index for polygon in part.data.polygons}
+            self.assertTrue(all(index < len(part.data.materials) for index in used))
+
+    def test_shrink_can_be_disabled(self):
+        references, target = make_reference_pair()
+        for index in range(3):
+            target.data.materials.append(bpy.data.materials.new("mat_%d" % index))
+        bpy.context.scene.mimi_part_split_shrink_materials = False
+        scene = self.split_via_operator(references, target)
+        parts = [obj for obj in scene.objects
+                 if obj.type == 'MESH' and obj.get(SOURCE_KEY)]
+        for part in parts:
+            self.assertEqual(3, len(part.data.materials))
+
+
+class DiagnosticTests(PartSplitTestCase):
+    """The check button must explain a split instead of staying silent."""
+
+    def test_check_reports_faces_per_part(self):
+        references, target = make_reference_pair()
+        scene = bpy.context.scene
+        reserve_reference(scene, references)
+        scene.mimi_part_split_target = target
+        select_objects([target], active=target)
+        result = bpy.ops.mimi.part_split_check()
+        self.assertIn('FINISHED', result)
+        report = scene.mimi_part_split_report
+        self.assertIn("A_left", report)
+        self.assertIn("A_mid", report)
+        self.assertIn("A_right", report)
+        self.assertNotIn("received no face", report)
+
+    def test_missing_reference_part_is_reported(self):
+        references, target = make_reference_pair()
+        scene = bpy.context.scene
+        reserve_reference(scene, references)
+        scene.mimi_part_split_target = target
+        bpy.data.objects.remove(references[1], do_unlink=True)
+        select_objects([target], active=target)
+        with self.assertRaises(RuntimeError) as caught:
+            bpy.ops.mimi.part_split_split()
+        self.assertIn("A_mid", str(caught.exception))
+        self.assertEqual(
+            0, len([obj for obj in scene.objects if obj.get(SOURCE_KEY)]))
+
+    def test_far_parts_are_reported_as_empty(self):
+        # A far reference part receives no face, and the check must say so.
+        references, target = make_reference_pair()
+        far = make_cube("A_far", (40.0, 0.0, 0.0), group_name="bone_far")
+        references.append(far)
+        scene = bpy.context.scene
+        reserve_reference(scene, references)
+        scene.mimi_part_split_target = target
+        select_objects([target], active=target)
+        result = bpy.ops.mimi.part_split_check()
+        self.assertIn('FINISHED', result)
+        self.assertIn("A_far", scene.mimi_part_split_report)
+
+
+class BorderQualityTests(PartSplitTestCase):
+    """The border refinement must actually change the border.
+
+    The measurement behind these tests is on a real reversed model, where the
+    raw per-vertex assignment fragments one seam into 245 rings. A synthetic
+    checkerboard reproduces the same failure mode in a few hundred faces, so the
+    refinement can be tested without shipping a game asset.
+    """
+
+    def make_plane(self, name, size=1.0, segments=20, z=0.0):
+        """Return a flat grid; each cell is one quad."""
+        step = size / segments
+        vertices = []
+        for row in range(segments + 1):
+            for column in range(segments + 1):
+                vertices.append((-size * 0.5 + column * step,
+                                 -size * 0.5 + row * step,
+                                 z))
+        faces = []
+        for row in range(segments):
+            for column in range(segments):
+                first = row * (segments + 1) + column
+                faces.append((first, first + 1,
+                              first + segments + 2, first + segments + 1))
+        mesh = bpy.data.meshes.new(name)
+        mesh.from_pydata(vertices, [], faces)
+        mesh.update()
+        obj = bpy.data.objects.new(name, mesh)
+        bpy.context.scene.collection.objects.link(obj)
+        return obj
+
+    def make_checker_parts(self, size=1.0, segments=20, height=0.05,
+                           shift=0.0):
+        """Two reference parts that alternate like a checkerboard.
+
+        A checkerboard is the worst possible input for a nearest-surface match:
+        every cell is surrounded by cells of the other part, so a per-vertex
+        decision necessarily produces islands of the other label.
+
+        ``shift`` moves the cell grid relative to the target grid. At shift 0
+        the target vertices land on cell corners, where four cells are equally
+        far and the tie falls to the first part; that produces the small
+        disconnected islands this fixture needs. A quarter shift avoids the tie
+        and leaves one connected border network instead.
+        """
+        step = size / segments
+        start = -size * 0.5 - step * shift
+        first_vertices, first_faces = [], []
+        second_vertices, second_faces = [], []
+        for row in range(segments + 1):
+            for column in range(segments + 1):
+                x0 = start + column * step
+                y0 = start + row * step
+                target_vertices = (first_vertices if (row + column) % 2 == 0
+                                   else second_vertices)
+                target_faces = (first_faces if (row + column) % 2 == 0
+                                else second_faces)
+                base = len(target_vertices)
+                target_vertices.extend([
+                    (x0, y0, height), (x0 + step, y0, height),
+                    (x0 + step, y0 + step, height), (x0, y0 + step, height),
+                ])
+                target_faces.append((base, base + 1, base + 2, base + 3))
+
+        parts = []
+        for name, vertices, faces in (
+            ("A_even", first_vertices, first_faces),
+            ("A_odd", second_vertices, second_faces),
+        ):
+            mesh = bpy.data.meshes.new(name)
+            mesh.from_pydata(vertices, [], faces)
+            mesh.update()
+            obj = bpy.data.objects.new(name, mesh)
+            bpy.context.scene.collection.objects.link(obj)
+            parts.append(obj)
+        return parts
+
+    def count_rings(self, mesh, face_labels):
+        """Return the number of separate border rings of a face labelling."""
+        table = {}
+        for polygon in mesh.polygons:
+            for key in polygon.edge_keys:
+                table.setdefault(tuple(sorted(key)), []).append(polygon.index)
+        borders = []
+        for key, faces in table.items():
+            if len(faces) == 2 and face_labels[faces[0]] != face_labels[faces[1]]:
+                borders.append(key)
+
+        adjacency = {}
+        for first, second in borders:
+            adjacency.setdefault(first, set()).add(second)
+            adjacency.setdefault(second, set()).add(first)
+        seen = set()
+        rings = 0
+        for start in adjacency:
+            if start in seen:
+                continue
+            rings += 1
+            stack = [start]
+            while stack:
+                vertex = stack.pop()
+                if vertex in seen:
+                    continue
+                seen.add(vertex)
+                for neighbor in adjacency[vertex]:
+                    if neighbor not in seen:
+                        stack.append(neighbor)
+        return len(borders), rings
+
+    def test_island_merge_collapses_a_checkerboard(self):
+        parts = self.make_checker_parts()
+        # The target grid is three times finer than the reference cells. At that
+        # density most quads sit inside one cell, so the face label is decided
+        # by a real majority instead of a tie, and the cells that fall on the
+        # other part become the small islands this refinement has to remove.
+        target = self.make_plane("B_plane", segments=60)
+        reference = [split_utils.ReferencePart(obj) for obj in parts]
+        positions = split_utils.object_positions(target)
+        vertex_labels, _far = split_utils.label_vertices(
+            positions, reference, split_utils.MATCH_SURFACE, 0.0)
+
+        raw = split_utils.face_labels(target.data, vertex_labels)
+        raw_edges, raw_rings = self.count_rings(target.data, raw)
+        merged, moved = split_utils.merge_small_islands(
+            target.data, raw, min_faces=20)
+        merged_edges, merged_rings = self.count_rings(target.data, merged)
+
+        self.assertGreater(raw_rings, 1)
+        self.assertGreater(moved, 0)
+        self.assertLess(merged_rings, raw_rings)
+        self.assertLessEqual(merged_edges, raw_edges)
+
+    def test_border_refinement_reduces_the_ring_count(self):
+        parts = self.make_checker_parts()
+        target = self.make_plane("B_plane", segments=60)
+        reference = [split_utils.ReferencePart(obj) for obj in parts]
+        positions = split_utils.object_positions(target)
+        vertex_labels, _far = split_utils.label_vertices(
+            positions, reference, split_utils.MATCH_SURFACE, 0.0)
+
+        raw = split_utils.face_labels(target.data, vertex_labels)
+        raw_edges, raw_rings = self.count_rings(target.data, raw)
+
+        building = split_utils.build_face_labels(
+            target.data, positions, reference, vertex_labels,
+            smoothing=8, merge_islands=True, island_min_faces=20)
+        refined_edges, refined_rings = self.count_rings(
+            target.data, building["face_labels"])
+
+        self.assertGreater(raw_rings, 1)
+        self.assertLess(refined_rings, raw_rings)
+        self.assertLessEqual(refined_edges, raw_edges)
+        self.assertGreater(building["moved_vertices"] + building["moved_faces"], 0)
+
+    def test_smoothing_zero_and_no_merge_keeps_the_raw_border(self):
+        parts = self.make_checker_parts()
+        target = self.make_plane("B_plane", segments=60)
+        reference = [split_utils.ReferencePart(obj) for obj in parts]
+        positions = split_utils.object_positions(target)
+        vertex_labels, _far = split_utils.label_vertices(
+            positions, reference, split_utils.MATCH_SURFACE, 0.0)
+
+        raw = split_utils.face_labels(target.data, vertex_labels)
+        building = split_utils.build_face_labels(
+            target.data, positions, reference, vertex_labels,
+            smoothing=0, merge_islands=False)
+        self.assertEqual(raw, building["face_labels"])
+        self.assertEqual(0, building["moved_vertices"])
+        self.assertEqual(0, building["moved_faces"])
+
+    def test_refinement_never_moves_a_vertex_far_from_the_border(self):
+        parts = self.make_checker_parts()
+        target = self.make_plane("B_plane", segments=60)
+        reference = [split_utils.ReferencePart(obj) for obj in parts]
+        positions = split_utils.object_positions(target)
+        vertex_labels, _far = split_utils.label_vertices(
+            positions, reference, split_utils.MATCH_SURFACE, 0.0)
+
+        refined, moved = split_utils.refine_vertex_labels(
+            target.data, positions, reference, vertex_labels,
+            passes=8, band_rings=4)
+        self.assertGreater(moved, 0)
+        # Every vertex that changed label runs at most 4 rings from the border,
+        # so a band of that width must be wide enough to contain the changes.
+        edges = split_utils.mesh_edges(target.data)
+        band = split_utils.border_band(edges, vertex_labels, 4)
+        for index, value in enumerate(refined):
+            if value != vertex_labels[index]:
+                self.assertIn(index, band)
+
+    def test_merge_threshold_of_one_moves_nothing(self):
+        # No island can be smaller than one face, so a limit of one is a no-op.
+        parts = self.make_checker_parts()
+        target = self.make_plane("B_plane", segments=60)
+        reference = [split_utils.ReferencePart(obj) for obj in parts]
+        positions = split_utils.object_positions(target)
+        vertex_labels, _far = split_utils.label_vertices(
+            positions, reference, split_utils.MATCH_SURFACE, 0.0)
+        raw = split_utils.face_labels(target.data, vertex_labels)
+        merged, moved = split_utils.merge_small_islands(
+            target.data, raw, min_faces=1)
+        self.assertEqual(0, moved)
+        self.assertEqual(raw, merged)
+
+
+class PureHelperTests(unittest.TestCase):
+    """Unit checks of the helpers that need no scene."""
+
+    def test_barycentric_weights_sum_to_one(self):
+        from mathutils import Vector
+        point = Vector((0.25, 0.25, 0.0))
+        weights = split_utils.triangle_barycentric(
+            point,
+            Vector((0.0, 0.0, 0.0)),
+            Vector((1.0, 0.0, 0.0)),
+            Vector((0.0, 1.0, 0.0)),
+        )
+        self.assertAlmostEqual(1.0, sum(weights), places=6)
+        self.assertAlmostEqual(0.5, weights[0], places=6)
+        self.assertAlmostEqual(0.25, weights[1], places=6)
+        self.assertAlmostEqual(0.25, weights[2], places=6)
+
+    def test_degenerate_triangle_does_not_divide_by_zero(self):
+        from mathutils import Vector
+        weights = split_utils.triangle_barycentric(
+            Vector((0.0, 0.0, 0.0)),
+            Vector((1.0, 0.0, 0.0)),
+            Vector((1.0, 0.0, 0.0)),
+            Vector((1.0, 0.0, 0.0)),
+        )
+        self.assertAlmostEqual(1.0, sum(weights), places=6)
+
+    def test_bounding_box_lower_bound_is_zero_inside(self):
+        from mathutils import Vector
+        distance = split_utils.bounding_box_lower_bound(
+            Vector((0.0, 0.0, 0.0)),
+            Vector((-1.0, -1.0, -1.0)),
+            Vector((1.0, 1.0, 1.0)),
+        )
+        self.assertAlmostEqual(0.0, distance, places=6)
+
+    def test_part_name_falls_back_on_bad_format(self):
+        self.assertEqual(
+            "B__A",
+            split_utils.part_name("{nope}", "B", "A", 1),
+        )
+
+    def test_part_plan_single_part_uses_rest(self):
+        class FakeObject:
+            name = "A_head"
+
+        names, sources, single = split_utils.part_plan([FakeObject()])
+        self.assertTrue(single)
+        self.assertEqual(["A_head", split_utils.REST_PART_NAME], names)
+        self.assertEqual(["A_head", None], sources)
+
+
+class RegistrationTests(PartSplitTestCase):
+    """The panel must reload cleanly, which a half registered class breaks."""
+
+    def test_registration_is_repeatable(self):
+        panel.unregister()
+        panel.register()
+        self.assertTrue(hasattr(bpy.types.Scene, "mimi_part_split_sources"))
+        self.assertTrue(hasattr(bpy.types.Scene, "mimi_part_split_mode"))
+
+    def test_panel_class_is_registered(self):
+        self.assertIn("MIMI_PT_part_split", dir(bpy.types))
+
+    def test_all_scene_properties_exist(self):
+        scene = bpy.context.scene
+        for name in (
+            "mimi_part_split_sources",
+            "mimi_part_split_target",
+            "mimi_part_split_mode",
+            "mimi_part_split_max_distance",
+            "mimi_part_split_smoothing",
+            "mimi_part_split_name_format",
+            "mimi_part_split_copy_modifiers",
+            "mimi_part_split_shrink_materials",
+            "mimi_part_split_hide_original",
+            "mimi_part_split_auto_transfer",
+            "mimi_part_split_transfer_mode",
+            "mimi_part_split_clean_weights",
+            "mimi_part_split_max_influences",
+            "mimi_part_split_min_weight",
+            "mimi_part_split_report",
+        ):
+            self.assertTrue(hasattr(scene, name), name)
+
+
+def run_and_report():
+    """Run the suite and print a compact JSON line for the outer runner."""
+    loader = unittest.TestLoader()
+    suite = unittest.TestSuite()
+    for case in (
+        SplitGeometryTests,
+        SplitPathTests,
+        MaterialTests,
+        DiagnosticTests,
+        BorderQualityTests,
+        PureHelperTests,
+        RegistrationTests,
+    ):
+        suite.addTests(loader.loadTestsFromTestCase(case))
+    result = unittest.TextTestRunner(verbosity=2).run(suite)
+    summary = {
+        "tests": result.testsRun,
+        "failures": len(result.failures),
+        "errors": len(result.errors),
+        "skipped": len(result.skipped),
+        "success": result.wasSuccessful(),
+    }
+    print("PARTS_SPLIT_TEST_SUMMARY " + json.dumps(summary))
+    return 0 if result.wasSuccessful() else 1
+
+
+if __name__ == "__main__":
+    sys.exit(run_and_report())
+

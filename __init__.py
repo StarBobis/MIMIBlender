@@ -24,6 +24,10 @@ from .games.gimi import outline as gimi_body_outline
 # UI panels
 from .ui import ui_panel_basic
 from .ui import ui_panel_model
+# Part split turns a one-piece replacement model into the game's part layout and
+# moves the reference weights; it sits right after the model panel because both
+# edit the same mesh before any skeleton binding happens.
+from .ui import ui_panel_part_split
 # The weight audit panel sits right below the model processing panel, because
 # weight repair happens after the mesh is edited and bound to a skeleton.
 from .ui import ui_panel_weight
@@ -136,6 +140,10 @@ def _register_steps():
     yield blueprint_node_group.register
     yield ui_panel_basic.register
     yield ui_panel_model.register
+    # Part split registers right after the model panel: it also edits mesh
+    # geometry, and the weight panel below it repairs the weights this feature
+    # leaves behind.
+    yield ui_panel_part_split.register
     # Weight audit registers right after the model panel so it appears next to
     # it in the sidebar and its scene properties exist before the panel draws.
     yield ui_panel_weight.register
@@ -261,6 +269,8 @@ def unregister():
         ui_panel_merged_sculpt.unregister,
         # Remove the weight panel before the model panel it follows.
         ui_panel_weight.unregister,
+        # Mirror of its register position: between the model and weight panels.
+        ui_panel_part_split.unregister,
         ui_panel_model.unregister,
         ui_panel_basic.unregister,
         blueprint_node_base.unregister,
