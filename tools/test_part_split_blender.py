@@ -322,10 +322,13 @@ class SplitGeometryTests(PartSplitTestCase):
         self.assertEqual(1, len(rest))
         self.assertFalse(rest[0].get(split_utils.SOURCE_KEY))
 
-    def test_far_count_matches_the_rest_part(self):
-        # Every rest vertex is beyond the maximum distance, so the report has to
-        # count them; saying "0 vertices beyond the maximum distance" next to a
-        # rest part is a contradiction a user cannot act on.
+    def test_far_count_matches_the_rest_labels(self):
+        # The reported count is a vertex count from the matching step. It equals
+        # the number of vertices assigned to the rest class, not the vertex
+        # count of the rest part object: the object is built from face votes and
+        # the island merge, which both move vertices around. The report says
+        # "vertices beyond the maximum distance", so this is the number it must
+        # show.
         left = make_cube("A_left", (-2.0, 0.0, 0.0), group_name="bone_left")
         target = make_bar("B_bar")
         scene = bpy.context.scene

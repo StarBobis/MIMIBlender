@@ -709,9 +709,15 @@ class TransferWeightsToParts(I18nOperator):
 
     def execute(self, context):
         scene = context.scene
+        # Only parts produced by this feature are handled. A mesh that happens
+        # to carry a source name from an earlier session (an old target left
+        # behind by a copy-path split, for example) is not a part and must not
+        # be re-weighted behind the user's back.
         objects = [
             obj for obj in scene.objects
-            if obj.type == 'MESH' and obj.get(part_split_utils.SOURCE_KEY)
+            if obj.type == 'MESH'
+            and obj.get(part_split_utils.SOURCE_KEY)
+            and obj.get(part_split_utils.BASE_KEY)
         ]
         if not objects:
             self.report({"ERROR"}, tr(
@@ -745,6 +751,7 @@ class AuditGroupCentroids(I18nOperator):
         objects += [
             obj for obj in scene.objects
             if obj.type == 'MESH' and obj.get(part_split_utils.SOURCE_KEY)
+            and obj.get(part_split_utils.BASE_KEY)
             and obj not in objects
         ]
         if not objects:
