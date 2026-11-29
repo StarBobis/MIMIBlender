@@ -1013,9 +1013,9 @@ def register():
     bpy.types.Scene.mimi_part_split_max_distance = FloatProperty(
         name="Maximum Distance",
         description=(
-            "Vertices farther than this from every reference part are reported; "
-            "with a single reference part they become the rest part. Zero "
-            "disables the rule"
+            "Vertices whose nearest reference part is farther than this are "
+            "counted in the report; with exactly one reference part they are "
+            "also moved into the rest part. Zero disables the rule"
         ),
         default=0.0,
         min=0.0,

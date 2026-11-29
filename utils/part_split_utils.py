@@ -256,16 +256,12 @@ def build_world_bvh(obj):
 def _finish_label(best_index, distance, max_distance, rest_class, far_count):
     """Apply the maximum-distance rule to one already matched vertex.
 
-    Returns the final label and the updated count of vertices that sit farther
-    away than the user allowed. A vertex moved into the rest class is still
-    beyond that distance, so it is counted as well; otherwise the report would
-    claim "0 vertices beyond the maximum distance" even though the rest part
-    only exists because some vertices were too far.
+    Returns the final label and the number of vertices that were farther than
+    ``max_distance``. A vertex moved into ``rest_class`` is counted as well.
 
-    The count is a vertex count from this matching step. It does not describe
-    the rest object: face votes and the island merge rebuild that object
-    afterwards, and a vertex inside the distance can still end up on a rest
-    face, so the two numbers can agree or differ.
+    The count covers this matching step only. Later steps rebuild the mesh, so
+    it is not a vertex count of any object, and ``rest_class`` is only supplied
+    when the plan has exactly one reference part.
     """
     if max_distance > 0.0 and distance > max_distance:
         if rest_class is not None:
