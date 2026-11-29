@@ -816,7 +816,13 @@ class MIMIPanelPartSplit(bpy.types.Panel):
         selection = selected_meshes(context)
         active = context.view_layer.objects.active
         reference_in_selection = len([obj for obj in selection if obj is not active])
-        ready = active is not None and active in selection and reference_in_selection >= 2
+        max_distance = scene.mimi_part_split_max_distance
+        # One reference part is a valid plan as soon as a maximum distance is
+        # set, so the readiness test has to look at both. Testing only the part
+        # count showed "cannot produce a border" right next to a button that
+        # would have worked.
+        usable = reference_in_selection >= 2 or max_distance > 0.0
+        ready = active is not None and active in selection and usable
         row = box.row()
         row.alert = not ready
         row.label(
@@ -833,9 +839,13 @@ class MIMIPanelPartSplit(bpy.types.Panel):
         if not ready:
             hint = box.column(align=True)
             hint.alert = True
-            hint.label(text=tr("Fewer than two reference parts cannot produce a border."),
-                       icon='INFO')
-            hint.label(text=tr("A maximum distance above zero makes a single part usable."))
+            if reference_in_selection < 1:
+                hint.label(text=tr("Select at least one reference part."),
+                           icon='INFO')
+            elif reference_in_selection < 2:
+                hint.label(
+                    text=tr("Fewer than two reference parts need a maximum distance."),
+                    icon='INFO')
 
         # -- Reference parts ---------------------------------------------
         box = layout.box()
