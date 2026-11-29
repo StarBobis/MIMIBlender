@@ -818,11 +818,15 @@ class MIMIPanelPartSplit(bpy.types.Panel):
         reference_in_selection = len([obj for obj in selection if obj is not active])
         max_distance = scene.mimi_part_split_max_distance
         # One reference part is a valid plan as soon as a maximum distance is
-        # set, so the readiness test has to look at both. Testing only the part
-        # count showed "cannot produce a border" right next to a button that
-        # would have worked.
-        usable = reference_in_selection >= 2 or max_distance > 0.0
-        ready = active is not None and active in selection and usable
+        # set, but zero reference parts never are, so both tests are needed.
+        # Testing only the part count showed "cannot produce a border" next to
+        # a button that would have worked; dropping the reference test showed a
+        # ready panel for a selection the operator itself refuses.
+        has_reference = reference_in_selection >= 1
+        usable = has_reference and (reference_in_selection >= 2
+                                    or max_distance > 0.0)
+        active_is_target = active is not None and active in selection
+        ready = active_is_target and usable
         row = box.row()
         row.alert = not ready
         row.label(
@@ -839,12 +843,16 @@ class MIMIPanelPartSplit(bpy.types.Panel):
         if not ready:
             hint = box.column(align=True)
             hint.alert = True
-            if reference_in_selection < 1:
+            if not has_reference:
                 hint.label(text=tr("Select at least one reference part."),
                            icon='INFO')
-            elif reference_in_selection < 2:
+            elif not usable:
                 hint.label(
                     text=tr("Fewer than two reference parts need a maximum distance."),
+                    icon='INFO')
+            else:
+                hint.label(
+                    text=tr("Click the target model last so it becomes active."),
                     icon='INFO')
 
         # -- Reference parts ---------------------------------------------
