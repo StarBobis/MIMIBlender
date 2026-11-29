@@ -401,6 +401,129 @@ class DiagnosticTests(PartSplitTestCase):
         self.assertIn("A_far", scene.mimi_part_split_report)
 
 
+class TargetGroupTests(PartSplitTestCase):
+    """A replacement model may arrive with its own rig; that rig must not leak.
+
+    Both split paths keep or carry the target's own vertex groups:
+
+    - the copy path rebuilds a mesh whose deform weights survive but whose
+      object has no groups, so the weights point at indices that do not exist;
+    - the Edit Mode path separates the target with its groups intact, so every
+      part inherits the target's whole rig.
+
+    The first case used to abort the split with an IndexError inside the weight
+    cleanup, and the second left foreign bone names on the parts, where the game
+    would treat them as invalid influences. These tests pin both behaviours.
+    """
+
+    def add_own_group(self, target, name="target_own"):
+        group = target.vertex_groups.new(name=name)
+        group.add(list(range(len(target.data.vertices))), 1.0, 'REPLACE')
+        return group
+
+    def test_copy_path_with_own_groups_completes_and_prunes(self):
+        references, target = make_reference_pair()
+        self.add_own_group(target)
+        scene = self.split_via_operator(references, target)
+
+        parts = [obj for obj in scene.objects
+                 if obj.type == 'MESH' and obj.get(SOURCE_KEY)]
+        self.assertEqual(3, len(parts))
+        for part in parts:
+            names = {group.name for group in part.vertex_groups}
+            # The target rig is gone, the reference group survived.
+            self.assertNotIn("target_own", names)
+            self.assertEqual(1, len(names))
+
+    def test_edit_mode_path_with_own_groups_prunes_them(self):
+        references, target = make_reference_pair()
+        target.shape_key_add(name="Basis", from_mix=False)
+        self.add_own_group(target)
+        scene = self.split_via_operator(references, target)
+
+        parts = [obj for obj in scene.objects
+                 if obj.type == 'MESH' and obj.get(SOURCE_KEY)]
+        self.assertEqual(3, len(parts))
+        for part in parts:
+            names = {group.name for group in part.vertex_groups}
+            self.assertNotIn("target_own", names)
+            self.assertEqual({part[SOURCE_KEY] and "bone_" +
+                              part[SOURCE_KEY].split("_")[1]}, names)
+
+    def test_parts_keep_weights_after_pruning(self):
+        references, target = make_reference_pair()
+        self.add_own_group(target)
+        scene = self.split_via_operator(references, target)
+
+        parts = {obj[SOURCE_KEY]: obj for obj in scene.objects
+                 if obj.type == 'MESH' and obj.get(SOURCE_KEY)}
+        self.assertEqual({"bone_left"}, dominant_group(parts["A_left"]))
+        self.assertEqual({"bone_mid"}, dominant_group(parts["A_mid"]))
+
+
+class SmallPartTests(PartSplitTestCase):
+    """A small real part must survive the border refinement.
+
+    Smoothing a distance field near a border can erase a part that is smaller
+    than the smoothing radius, even when its own surface is much closer than
+    every other part. The lock guard keeps such vertices fixed; this fixture is
+    a large plate with a small raised island on top of it, which is the smallest
+    reproduction of that failure.
+    """
+
+    def plane_object(self, name, size, segments, z):
+        step = size / segments
+        vertices = []
+        for row in range(segments + 1):
+            for column in range(segments + 1):
+                vertices.append((-size * 0.5 + column * step,
+                                 -size * 0.5 + row * step,
+                                 z))
+        faces = []
+        for row in range(segments):
+            for column in range(segments):
+                first = row * (segments + 1) + column
+                faces.append((first, first + 1,
+                              first + segments + 2, first + segments + 1))
+        mesh = bpy.data.meshes.new(name)
+        mesh.from_pydata(vertices, [], faces)
+        mesh.update()
+        obj = bpy.data.objects.new(name, mesh)
+        bpy.context.scene.collection.objects.link(obj)
+        return obj
+
+    def make_plate_with_island(self):
+        plate = self.plane_object("A_plate", 1.0, 20, 0.05)
+        island = self.plane_object("A_island", 0.2, 4, 0.02)
+        target = self.plane_object("B_plane", 1.0, 40, 0.0)
+        return [plate, island], target
+
+    def island_faces(self, building):
+        return sum(1 for label in building["face_labels"] if label == 1)
+
+    def test_lock_guard_keeps_the_small_part(self):
+        parts, target = self.make_plate_with_island()
+        reference = [split_utils.ReferencePart(obj) for obj in parts]
+        positions = split_utils.object_positions(target)
+        vertex_labels, _far = split_utils.label_vertices(
+            positions, reference, split_utils.MATCH_SURFACE, 0.0)
+        raw = split_utils.face_labels(target.data, vertex_labels)
+        raw_island = sum(1 for label in raw if label == 1)
+        self.assertGreater(raw_island, 0)
+
+        unlocked = split_utils.build_face_labels(
+            target.data, positions, reference, vertex_labels,
+            smoothing=8, merge_islands=False, lock_ratio=0.0)
+        locked = split_utils.build_face_labels(
+            target.data, positions, reference, vertex_labels,
+            smoothing=8, merge_islands=False, lock_ratio=0.5)
+
+        # The guard must keep at least as much of the island as no guard does,
+        # and it must keep the island alive.
+        self.assertGreaterEqual(self.island_faces(locked), self.island_faces(unlocked))
+        self.assertGreater(self.island_faces(locked), 0)
+
+
 class BorderQualityTests(PartSplitTestCase):
     """The border refinement must actually change the border.
 
@@ -701,6 +824,8 @@ def run_and_report():
         SplitPathTests,
         MaterialTests,
         DiagnosticTests,
+        TargetGroupTests,
+        SmallPartTests,
         BorderQualityTests,
         PureHelperTests,
         RegistrationTests,

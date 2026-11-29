@@ -600,11 +600,17 @@ def _transfer_all(context, objects, report_lines):
         if results:
             done += 1
             entry = results[0]
-            report_lines.append("  {name} <- {source}  {groups} g".format(
+            line = "  {name} <- {source}  {groups} g".format(
                 name=entry["target"],
                 source=entry["source"],
                 groups=entry["groups"],
-            ))
+            )
+            if entry.get("removed_groups"):
+                # The target's own rig is dropped on purpose; saying so keeps a
+                # user from hunting for groups that are gone by design.
+                line += tr("  ({count} group(s) that no reference part owns removed)").format(
+                    count=entry["removed_groups"])
+            report_lines.append(line)
     return done, skipped
 
 
@@ -880,6 +886,10 @@ class MIMIPanelPartSplit(bpy.types.Panel):
         row.scale_y = 1.4
         row.operator(TransferWeightsToParts.bl_idname,
                      text=tr(TransferWeightsToParts.bl_label))
+        # The transfer drops the target's own rig on purpose, because the game
+        # only accepts the reference bone names. Saying so before the click
+        # keeps a user from losing a working rig without warning.
+        box.label(text=tr("Groups no reference part owns are removed."), icon='INFO')
 
         # -- Audit --------------------------------------------------------
         box = layout.box()

@@ -1666,4 +1666,6 @@ TRANSLATIONS_ZH_CN = {
     "Write a colour attribute that shows which part every face belongs to; the geometry itself is not changed": "写入顶点色显示每个面属于哪个部件，不改动几何",
     "empty": "空组",
     "mesh copy": "网格复制",
+    "Groups no reference part owns are removed.": "不属于任何参考部件的顶点组会被移除。",
+    "  ({count} group(s) that no reference part owns removed)": "（移除了 {count} 个不属于任何参考部件的顶点组）",
 }
