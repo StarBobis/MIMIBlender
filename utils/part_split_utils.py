@@ -259,11 +259,13 @@ def _finish_label(best_index, distance, max_distance, rest_class, far_count):
     Returns the final label and the updated count of vertices that sit farther
     away than the user allowed. A vertex moved into the rest class is still
     beyond that distance, so it is counted as well; otherwise the report would
-    claim "0 vertices beyond the maximum distance" while the rest part it just
-    produced is entirely made of them. The count is a vertex count from this
-    matching step, and it does not promise anything about the rest object: face
-    votes and the island merge rebuild that object afterwards, so the two
-    numbers can agree or differ.
+    claim "0 vertices beyond the maximum distance" even though the rest part
+    only exists because some vertices were too far.
+
+    The count is a vertex count from this matching step. It does not describe
+    the rest object: face votes and the island merge rebuild that object
+    afterwards, and a vertex inside the distance can still end up on a rest
+    face, so the two numbers can agree or differ.
     """
     if max_distance > 0.0 and distance > max_distance:
         if rest_class is not None:
