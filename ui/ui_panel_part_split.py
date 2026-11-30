@@ -60,24 +60,15 @@ _PREVIEW_PALETTE = (
 # How many report lines the panel prints before it counts the rest.
 _REPORT_LINE_LIMIT = 24
 
+_AMBIGUOUS_REFERENCES = "The old reference list is ambiguous. Select and record the reference parts again."
+
 
 # ---------------------------------------------------------------------------
 # Scene state helpers
 # ---------------------------------------------------------------------------
 
 def reference_parts(scene):
-    """Return (recorded objects, missing names) from the scene property.
-
-    The list is stored as a JSON array of names. Earlier versions stored plain
-    text with a separator, and both a vertical bar and a newline can legitimately
-    appear inside a Blender object name, so a stored separator can never be told
-    apart from a name that contains the same character. JSON removes that
-    ambiguity completely.
-
-    A value that does not parse as a JSON array is read as the old plain text
-    form, with a newline preferred over a vertical bar, so scenes saved by an
-    earlier version still load.
-    """
+    """Return (recorded objects, missing names, legacy ambiguity)."""
     raw = scene.mimi_part_split_sources
     names = None
     if raw:
@@ -89,51 +80,21 @@ def reference_parts(scene):
                 and all(isinstance(item, str) for item in decoded)):
             names = decoded
     if names is None:
-        # Old plain text, which is ambiguous by nature: a value like "A|B" is
-        # both a valid single object name and a valid two-part list, and no
-        # stored text can say which one the writer meant. The fallback scores
-        # every reading by how many of its names resolve to mesh objects and
-        # keeps the best one, with an earlier candidate winning a tie:
-        #
-        #   candidates   whole string, then newline split, then bar split
-        #   score        number of names that resolve to a mesh object
-        #   tie          the earlier candidate wins
-        #
-        # In practice a plain text list of several parts resolves more meshes
-        # than the joined string does, and a single name containing a separator
-        # resolves only as the whole string, so both real cases come out right.
-        # The case that cannot be decided is a scene that really holds a mesh
-        # named "A|B" *and* meshes "A" and "B"; the split reading then wins.
-        candidates = []
-        whole = raw.strip()
-        if whole:
-            candidates.append([whole])
-        if "\n" in raw:
-            candidates.append([name.strip() for name in raw.split("\n")
-                               if name.strip()])
-        candidates.append([name.strip() for name in raw.split("|")
-                           if name.strip()])
-
-        def resolve_count(names_to_check):
-            count = 0
-            for name in names_to_check:
-                obj = bpy.data.objects.get(name)
-                if obj is not None and obj.type == 'MESH':
-                    count += 1
-            return count
-
-        scores = [resolve_count(candidate) for candidate in candidates]
-        best = max(scores) if scores else 0
-        if best > 0:
-            for index, candidate in enumerate(candidates):
-                if scores[index] == best:
-                    names = candidate
-                    break
+        # A legacy value like "A|B" may be a list or a literal object name.
+        # Resolving the most names cannot establish which format was written:
+        # missing meshes would change the answer and could shift the weights.
+        candidates = [[name.strip() for name in raw.split(separator) if name.strip()]
+                      for separator in ("\n", "|") if separator in raw]
+        lists = [candidate for candidate in candidates if len(candidate) > 1]
+        whole = bpy.data.objects.get(raw)
+        if len(lists) > 1 or (lists and whole is not None and whole.type == 'MESH'):
+            return [], [], True
+        if lists:
+            names = lists[0]
+        elif whole is not None and whole.type == 'MESH':
+            names = [raw]
         else:
-            # Nothing resolves, so the report should name what was actually
-            # stored rather than a split that the writer never intended. This
-            # keeps the tie rule above true for the zero-score case as well.
-            names = candidates[0] if candidates else []
+            names = [raw.strip()] if raw.strip() else []
 
     parts, missing = [], []
     for name in names:
@@ -142,7 +103,7 @@ def reference_parts(scene):
             parts.append(obj)
         else:
             missing.append(name)
-    return parts, missing
+    return parts, missing, False
 
 
 def set_reference_parts(scene, objects):
@@ -167,6 +128,17 @@ def selected_meshes(context):
     objects = [obj for obj in context.selected_objects if obj.type == 'MESH']
     objects.sort(key=lambda obj: obj.name)
     return objects
+
+
+def split_target_error(target):
+    """Return the same preflight message for the panel and both split buttons."""
+    if target is None:
+        return tr("Select the target mesh first.")
+    if error := part_split_utils.shared_mesh_error(target.data):
+        return tr(error)
+    if not part_split_utils.mesh_has_faces(target.data):
+        return tr("The target mesh has no face.")
+    return None
 
 
 def split_path_label(path):
@@ -361,7 +333,10 @@ class PreviewPartColors(I18nOperator):
 
     def execute(self, context):
         scene = context.scene
-        parts, missing = reference_parts(scene)
+        parts, missing, ambiguous = reference_parts(scene)
+        if ambiguous:
+            self.report({"ERROR"}, tr(_AMBIGUOUS_REFERENCES))
+            return {"CANCELLED"}
         if missing:
             self.report({"ERROR"}, tr("Missing reference part(s): {names}").format(
                 names=", ".join(missing)))
@@ -375,13 +350,20 @@ class PreviewPartColors(I18nOperator):
             self.report({"ERROR"}, tr("Select the target mesh first."))
             return {"CANCELLED"}
 
-        plan = compute_plan(scene, target, parts)
-        if plan is None:
+        if len(parts) == 1 and scene.mimi_part_split_max_distance <= 0.0:
             self.report({"ERROR"}, tr(
                 "Only one reference part was recorded. Record the other parts, "
                 "or raise the maximum distance above zero."))
             return {"CANCELLED"}
 
+        # The active edit mesh owns its corner data until Object Mode commits
+        # it. Synchronize first so the preview describes the geometry it paints.
+        try:
+            part_split_utils.ensure_object_mode()
+        except RuntimeError as error:
+            self.report({"ERROR"}, tr(str(error)))
+            return {"CANCELLED"}
+        plan = compute_plan(scene, target, parts)
         mesh = target.data
         existing = mesh.color_attributes.get(part_split_utils.PREVIEW_ATTRIBUTE)
         if existing is not None:
@@ -439,8 +421,13 @@ class CheckReferenceAndTarget(I18nOperator):
 
     def execute(self, context):
         scene = context.scene
-        parts, missing = reference_parts(scene)
+        parts, missing, ambiguous = reference_parts(scene)
         lines = [tr("Part split check"), ""]
+        if ambiguous:
+            message = tr(_AMBIGUOUS_REFERENCES)
+            write_report(scene, lines + [message])
+            self.report({"ERROR"}, message)
+            return {"CANCELLED"}
 
         lines.append(tr("Reference parts: {count}").format(count=len(parts)))
         for part in parts:
@@ -516,44 +503,33 @@ class CheckReferenceAndTarget(I18nOperator):
 # Operators: split and transfer
 # ---------------------------------------------------------------------------
 
-def _run_split(context, report_callback):
-    """Shared body of the two split buttons.
-
-    Returns ``(finished, created_objects)``. The caller decides which selection
-    to leave behind and which message to show, so both entry points produce the
-    same geometry and the same report.
-    """
+def _run_split(context, target, parts, report_callback):
+    """Validate and execute the split requested by either entry point."""
     scene = context.scene
-    parts, missing = reference_parts(scene)
-    if missing:
-        report_callback({"ERROR"}, tr("Missing reference part(s): {names}").format(
-            names=", ".join(missing)))
-        return False, []
     if not parts:
         report_callback({"ERROR"}, tr("No reference part was recorded yet."))
-        return False, []
+        return False
 
-    target = target_object(scene, context)
-    if target is None:
-        report_callback({"ERROR"}, tr("Select the target mesh first."))
-        return False, []
+    if error := split_target_error(target):
+        report_callback({"ERROR"}, error)
+        return False
     if target in parts:
         report_callback({"ERROR"}, tr(
             "The target model cannot also be a reference part."))
-        return False, []
-    if not target.data.polygons:
-        report_callback({"ERROR"}, tr("The target mesh has no face."))
-        return False, []
+        return False
 
-    plan = compute_plan(scene, target, parts)
-    if plan is None:
+    if len(parts) == 1 and scene.mimi_part_split_max_distance <= 0.0:
         report_callback({"ERROR"}, tr(
             "Only one reference part was recorded. Record the other parts, or "
             "raise the maximum distance above zero."))
-        return False, []
+        return False
 
     base_name = target.get(part_split_utils.BASE_KEY) or target.name
     try:
+        # Flush topology and modifier context before matching. The plan must
+        # label the same mesh that either of the two split paths later sees.
+        part_split_utils.ensure_object_mode()
+        plan = compute_plan(scene, target, parts)
         created, path = part_split_utils.split_object(
             target,
             plan["face_labels"],
@@ -566,12 +542,12 @@ def _run_split(context, report_callback):
         )
     except RuntimeError as error:
         # A refused split must read like a user error, not like a crash.
-        report_callback({"ERROR"}, str(error))
-        return False, []
+        report_callback({"ERROR"}, tr(str(error)))
+        return False
     if not created:
         report_callback({"ERROR"}, tr(
             "No face was assigned. Check that the two models share one position."))
-        return False, []
+        return False
 
     for obj in created:
         obj[part_split_utils.BASE_KEY] = base_name
@@ -639,7 +615,7 @@ def _run_split(context, report_callback):
     write_report(scene, lines)
     report_callback({"INFO"}, tr("Split finished: {count} part(s)").format(
         count=len(created)))
-    return True, created
+    return True
 
 
 def _transfer_all(context, objects, report_lines):
@@ -720,7 +696,16 @@ class SplitTargetByReference(I18nOperator):
         return target_object(context.scene, context) is not None
 
     def execute(self, context):
-        finished, _created = _run_split(context, self.report)
+        parts, missing, ambiguous = reference_parts(context.scene)
+        if ambiguous:
+            self.report({"ERROR"}, tr(_AMBIGUOUS_REFERENCES))
+            return {"CANCELLED"}
+        if missing:
+            self.report({"ERROR"}, tr("Missing reference part(s): {names}").format(
+                names=", ".join(missing)))
+            return {"CANCELLED"}
+        target = target_object(context.scene, context)
+        finished = _run_split(context, target, parts, self.report)
         return {"FINISHED"} if finished else {"CANCELLED"}
 
 
@@ -748,11 +733,8 @@ class SplitSelectedModel(I18nOperator):
                 "The active object must be the target. Click the target model last."))
             return {"CANCELLED"}
 
-        parts = [obj for obj in selection if obj is not active]
+        parts = [obj for obj in selection if obj != active]
         scene = context.scene
-        scene.mimi_part_split_target = active
-        set_reference_parts(scene, parts)
-
         if len(parts) < 2 and scene.mimi_part_split_max_distance <= 0.0:
             self.report({"ERROR"}, tr(
                 "Only one reference part is selected, so every vertex would "
@@ -760,8 +742,12 @@ class SplitSelectedModel(I18nOperator):
                 "distance above zero."))
             return {"CANCELLED"}
 
-        finished, _created = _run_split(context, self.report)
-        return {"FINISHED"} if finished else {"CANCELLED"}
+        if not _run_split(context, active, parts, self.report):
+            return {"CANCELLED"}
+        # The selection is a proposed configuration until the split succeeds.
+        scene.mimi_part_split_target = active
+        set_reference_parts(scene, parts)
+        return {"FINISHED"}
 
 
 class TransferWeightsToParts(I18nOperator):
@@ -870,7 +856,7 @@ class MIMIPanelPartSplit(bpy.types.Panel):
     def draw(self, context):
         layout = self.layout
         scene = context.scene
-        parts, missing = reference_parts(scene)
+        parts, missing, ambiguous = reference_parts(scene)
         target = target_object(scene, context)
 
         # -- One click workflow ------------------------------------------
@@ -883,30 +869,18 @@ class MIMIPanelPartSplit(bpy.types.Panel):
 
         selection = selected_meshes(context)
         active = context.view_layer.objects.active
-        reference_in_selection = len([obj for obj in selection if obj is not active])
-        max_distance = scene.mimi_part_split_max_distance
-        # One reference part is a valid plan as soon as a maximum distance is
-        # set, but zero reference parts never are, so both tests are needed.
-        # Testing only the part count showed "cannot produce a border" next to
-        # a button that would have worked; dropping the reference test showed a
-        # ready panel for a selection the operator itself refuses.
-        has_reference = reference_in_selection >= 1
-        usable = has_reference and (reference_in_selection >= 2
-                                    or max_distance > 0.0)
-        active_is_target = active is not None and active in selection
-        # The one-click button always overwrites the target slot with the active
-        # object, so readiness has to be judged on the active object too. Using
-        # the slot here made the panel disagree with the button in both
-        # directions as soon as the slot pointed at a different mesh.
-        click_target = active if (active is not None and active.type == 'MESH') else None
-        target_has_faces = (click_target is not None
-                            and len(click_target.data.polygons) > 0)
-        # The panel reports what the operator's execute path would accept, not
-        # only what its poll allows: poll is a coarse "two meshes selected"
-        # guard, while execute also refuses a missing distance, a target that is
-        # not active and a target without faces. Showing "ready" for a state the
-        # button then rejects is the failure this mirrors.
-        ready = active_is_target and usable and target_has_faces
+        reference_in_selection = len([obj for obj in selection if obj != active])
+        # The active selection, rather than the recorded slot, determines the
+        # proposed one-click cut. Use its mesh preflight before showing ready.
+        if reference_in_selection < 1:
+            issue = tr("Select at least one reference part.")
+        elif active not in selection:
+            issue = tr("Select the target model and click it last.")
+        elif reference_in_selection == 1 and scene.mimi_part_split_max_distance <= 0.0:
+            issue = tr("Fewer than two reference parts need a maximum distance.")
+        else:
+            issue = split_target_error(active)
+        ready = issue is None
         row = box.row()
         row.alert = not ready
         row.label(
@@ -917,27 +891,14 @@ class MIMIPanelPartSplit(bpy.types.Panel):
         box.prop(scene, "mimi_part_split_auto_transfer",
                  text=tr("Transfer weights right after the split"))
         row = box.row(align=True)
+        row.enabled = ready
         row.scale_y = 1.8
         row.operator(SplitSelectedModel.bl_idname,
                      text=tr(SplitSelectedModel.bl_label))
         if not ready:
             hint = box.column(align=True)
             hint.alert = True
-            if not has_reference:
-                hint.label(text=tr("Select at least one reference part."),
-                           icon='INFO')
-            elif not usable:
-                hint.label(
-                    text=tr("Fewer than two reference parts need a maximum distance."),
-                    icon='INFO')
-            else:
-                if not active_is_target:
-                    hint.label(
-                        text=tr("Select the target model and click it last."),
-                        icon='INFO')
-                else:
-                    hint.label(text=tr("The target mesh has no face."),
-                               icon='INFO')
+            hint.label(text=issue, icon='INFO')
 
         # -- Reference parts ---------------------------------------------
         box = layout.box()
@@ -948,14 +909,16 @@ class MIMIPanelPartSplit(bpy.types.Panel):
         row.operator(CollectReferenceParts.bl_idname, icon='OUTLINER_COLLECTION',
                      text="")
         row.operator(ClearReferenceParts.bl_idname, icon='X', text="")
-        if parts:
+        if ambiguous:
+            box.label(text=tr(_AMBIGUOUS_REFERENCES), icon='ERROR')
+        elif parts or missing:
             box.label(text=tr("Recorded {count} part(s)").format(count=len(parts)),
                       icon='INFO')
             column = box.column(align=True)
             for index, part in enumerate(parts):
                 column.label(text="{index}. {name}".format(
                     index=index + 1, name=part.name), icon='MESH_DATA')
-            if len(parts) < 2 and scene.mimi_part_split_max_distance <= 0.0:
+            if len(parts) == 1 and not missing and scene.mimi_part_split_max_distance <= 0.0:
                 # A single part is only useless without a distance: with one the
                 # operator cuts the part plus a rest part, so the warning must
                 # not claim the opposite of what the button would do.
@@ -1094,11 +1057,10 @@ def register():
         bpy.utils.register_class(operator)
     bpy.utils.register_class(MIMIPanelPartSplit)
 
-    # The reference list is stored as names separated by "|", which keeps the
-    # whole state inside the .blend without a custom property group.
+    # JSON preserves names, including delimiters, inside the .blend file.
     bpy.types.Scene.mimi_part_split_sources = StringProperty(
         name="Reference Parts",
-        description="Object names of the reference parts, one per line",
+        description="Recorded reference mesh names",
         default="",
     )
     bpy.types.Scene.mimi_part_split_target = PointerProperty(

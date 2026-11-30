@@ -18,6 +18,12 @@ The tests therefore cover:
   and the report says so instead of calling it weightless;
 - a target with shape keys takes the Edit Mode path and keeps its shape keys,
   which is the whole reason that path exists;
+- both entry points isolate the target in multi-object Edit Mode; each path
+  reads the live topology before building the split plan;
+- hidden vertices, edges and faces keep their original hide state in the
+  correct output mesh;
+- ambiguous legacy lists require recording again, and a refused quick split
+  keeps the prior configuration;
 - the material slot shrink keeps only the materials a part really uses;
 - a missing reference part aborts with a clear error instead of splitting by
   fewer parts;
@@ -42,6 +48,7 @@ import types
 import unittest
 from pathlib import Path
 
+import bmesh
 import bpy
 
 
@@ -68,6 +75,8 @@ def tearDownModule():
 
 def clear_scene():
     """Remove every object and orphaned mesh of the factory scene."""
+    if bpy.context.mode != 'OBJECT':
+        bpy.ops.object.mode_set(mode='OBJECT')
     for obj in list(bpy.data.objects):
         bpy.data.objects.remove(obj, do_unlink=True)
     for mesh in list(bpy.data.meshes):
@@ -386,7 +395,7 @@ class SplitGeometryTests(PartSplitTestCase):
     def test_reference_names_may_contain_a_vertical_bar(self):
         # The list used to be stored joined by "|", which a Blender object name
         # can contain, so a part called "A|mid" was split into two missing
-        # names. The newline separator fixes that.
+        # names. JSON preserves each name as one array entry.
         left = make_cube("A|left", (-2.0, 0.0, 0.0), group_name="bone_left")
         right = make_cube("A|right", (2.0, 0.0, 0.0), group_name="bone_right")
         target = make_bar("B_bar")
@@ -414,9 +423,47 @@ class SplitGeometryTests(PartSplitTestCase):
         scene = bpy.context.scene
         # The spelling a file saved by an earlier version carries.
         scene.mimi_part_split_sources = "A_left|A_right"
-        parts, missing = panel.reference_parts(scene)
+        parts, missing, ambiguous = panel.reference_parts(scene)
         self.assertEqual([left, right], parts)
         self.assertEqual([], missing)
+        self.assertFalse(ambiguous)
+
+    def test_legacy_missing_names_are_reported_separately(self):
+        scene = bpy.context.scene
+        # Preserve the missing entries even when none of the names resolve.
+        for separator in ("|", "\n"):
+            with self.subTest(separator=separator):
+                scene.mimi_part_split_sources = separator.join(("A_left", "A_right"))
+                self.assertEqual(([], ["A_left", "A_right"], False),
+                                 panel.reference_parts(scene))
+
+    def test_legacy_delimiter_collision_requires_recording_again(self):
+        references, target = make_reference_pair()
+        left, missing, _right = references
+        scene = bpy.context.scene
+        scene.mimi_part_split_sources = left.name + "|" + missing.name
+        scene.mimi_part_split_target = target
+        scene.mimi_part_split_max_distance = 1.6
+        wrong = make_cube(scene.mimi_part_split_sources, (0.0, 0.0, 0.0),
+                          group_name="unrelated_bone")
+        bpy.data.objects.remove(missing, do_unlink=True)
+        select_objects([target], active=target)
+
+        # An exact-name decoy must never stand in for a deleted reference.
+        for operator in (bpy.ops.mimi.part_split_split, bpy.ops.mimi.part_split_preview,
+                         bpy.ops.mimi.part_split_check):
+            with self.subTest(operator=operator), self.assertRaisesRegex(RuntimeError, "ambiguous"):
+                operator()
+        self.assertFalse(any(obj.get(SOURCE_KEY) for obj in scene.objects))
+
+        # Recording that same name explicitly as JSON is still supported.
+        reserve_reference(scene, [wrong])
+        self.assertEqual(([wrong], [], False), panel.reference_parts(scene))
+
+    def test_mixed_legacy_delimiters_require_recording_again(self):
+        scene = bpy.context.scene
+        scene.mimi_part_split_sources = "A|B\nC"
+        self.assertEqual(([], [], True), panel.reference_parts(scene))
 
     def test_split_leaves_edit_mode_before_writing_labels(self):
         # Writing the label attribute while the object is in Edit Mode left the
@@ -449,6 +496,58 @@ class SplitGeometryTests(PartSplitTestCase):
         self.assertIn("shared", str(caught.exception))
         self.assertEqual(
             0, len([obj for obj in scene.objects if obj.get(SOURCE_KEY)]))
+
+    def test_quick_shared_mesh_keeps_previous_configuration(self):
+        references, target = make_reference_pair()
+        twin = target.copy()
+        scene = bpy.context.scene
+        scene.collection.objects.link(twin)
+        scene.mimi_part_split_target = references[0]
+        reserve_reference(scene, [references[1]])
+        original_sources = scene.mimi_part_split_sources
+        select_objects([*references, target], active=target)
+
+        # Draw the real panel against a layout recorder to verify it reflects
+        # the selected mesh and disables the rejected one-click action.
+        class LayoutRecorder:
+            def __init__(self):
+                self.labels = []
+                self.quick_enabled = None
+
+            def box(self):
+                return self
+
+            def row(self, **_kwargs):
+                return self
+
+            column = row
+
+            def label(self, text, **kwargs):
+                self.labels.append((text, kwargs.get('icon')))
+
+            def prop(self, *_args, **_kwargs):
+                pass
+
+            def operator(self, operator, **_kwargs):
+                if operator == panel.SplitSelectedModel.bl_idname:
+                    self.quick_enabled = self.enabled
+                return self
+
+            def separator(self):
+                pass
+
+        layout = LayoutRecorder()
+        panel.MIMIPanelPartSplit.draw(types.SimpleNamespace(layout=layout), bpy.context)
+        self.assertIn(("Selected meshes: 4, reference 3", 'ERROR'), layout.labels)
+        self.assertFalse(layout.quick_enabled)
+
+        # A direct Blender operator call must also refuse the split without
+        # overwriting the advanced workflow's recorded target or sources.
+        with self.assertRaisesRegex(RuntimeError, "shared"):
+            bpy.ops.mimi.part_split_quick()
+        self.assertEqual(references[0], scene.mimi_part_split_target)
+        self.assertEqual(original_sources, scene.mimi_part_split_sources)
+        self.assertFalse(any(obj.get(SOURCE_KEY) for obj in scene.objects))
 
     def test_labels_outside_the_plan_are_refused(self):
         # A label with no part would make bmesh delete those faces silently.
@@ -514,6 +613,103 @@ class SplitPathTests(PartSplitTestCase):
                  if obj.type == 'MESH' and obj.get(SOURCE_KEY)}
         self.assertEqual({"bone_mid"}, dominant_group(parts["A_mid"]))
 
+    def assert_split_preserves_references(self, operator):
+        references, target = make_reference_pair()
+        target.shape_key_add(name="Basis", from_mix=False)
+        target.shape_key_add(name="Deform", from_mix=False)
+        scene = bpy.context.scene
+        reserve_reference(scene, references)
+        scene.mimi_part_split_target = target
+        select_objects([*references, target], active=target)
+        bpy.ops.object.mode_set(mode='EDIT')
+        bpy.ops.mesh.select_all(action='SELECT')
+        # Every reference has selected faces in Edit Mode, so separating the
+        # wrong set of objects would empty the reference meshes as well.
+        self.assertEqual(4, len(bpy.context.objects_in_mode))
+        self.assertEqual({'FINISHED'}, operator())
+        self.assertEqual([6, 6, 6], [len(obj.data.polygons) for obj in references])
+        parts = [obj for obj in scene.objects if obj.get(SOURCE_KEY)]
+        self.assertEqual(3, len(parts))
+        self.assertEqual(96, sum(len(part.data.polygons) for part in parts))
+        for part in parts:
+            self.assertEqual({"Basis", "Deform"},
+                             {key.name for key in part.data.shape_keys.key_blocks})
+            self.assertIsNone(part.data.attributes.get(split_utils.LABEL_ATTRIBUTE))
+
+    def test_recorded_split_isolates_multi_object_edit_target(self):
+        self.assert_split_preserves_references(bpy.ops.mimi.part_split_split)
+
+    def test_quick_split_isolates_multi_object_edit_target(self):
+        self.assert_split_preserves_references(bpy.ops.mimi.part_split_quick)
+        scene = bpy.context.scene
+        parts = [obj for obj in scene.objects if obj.get(SOURCE_KEY)]
+        self.assertIn(scene.mimi_part_split_target, parts)
+        self.assertEqual(["A_left", "A_mid", "A_right"],
+                         json.loads(scene.mimi_part_split_sources))
+
+    def check_pending_topology(self, shape_keys):
+        references, target = make_reference_pair()
+        if shape_keys:
+            target.shape_key_add(name="Basis", from_mix=False)
+        target.modifiers.new("Original Armature", 'ARMATURE')
+        scene = bpy.context.scene
+        reserve_reference(scene, references)
+        scene.mimi_part_split_target = target
+        select_objects([target], active=target)
+        bpy.ops.object.mode_set(mode='EDIT')
+        bpy.ops.mesh.select_all(action='SELECT')
+        bpy.ops.mesh.subdivide(number_cuts=1)
+        # The saved Mesh still has 96 faces while BMesh holds the live edits.
+        expected_faces = len(bmesh.from_edit_mesh(target.data).faces)
+        self.assertGreater(expected_faces, len(target.data.polygons))
+
+        self.assertEqual({'FINISHED'}, bpy.ops.mimi.part_split_split())
+        parts = [obj for obj in scene.objects if obj.get(SOURCE_KEY)]
+        self.assertEqual(3, len(parts))
+        self.assertEqual(expected_faces, sum(len(part.data.polygons) for part in parts))
+        for part in parts:
+            self.assertIsNotNone(part.modifiers.get("Original Armature"))
+            self.assertIsNone(part.data.attributes.get(split_utils.LABEL_ATTRIBUTE))
+            self.assertEqual(shape_keys, part.data.shape_keys is not None)
+        if not shape_keys:
+            self.assertEqual(expected_faces, len(target.data.polygons))
+
+    def test_copy_split_includes_pending_edits_and_modifiers(self):
+        self.check_pending_topology(shape_keys=False)
+
+    def test_shape_key_split_includes_pending_edits(self):
+        self.check_pending_topology(shape_keys=True)
+
+    def test_hidden_face_follows_its_label_and_stays_hidden(self):
+        references, target = make_reference_pair()
+        target.shape_key_add(name="Basis", from_mix=False)
+        scene = bpy.context.scene
+        labels = panel.compute_plan(scene, target, references)["face_labels"]
+        # Pick a face well inside the middle part so its vertices and edges
+        # belong to that part as well, and verify all three hide layers travel.
+        middle = len(labels) // 2
+        self.assertEqual(1, labels[middle])
+        face = target.data.polygons[middle]
+        face.hide = True
+        target.data.vertices[face.vertices[0]].hide = True
+        target.data.edges[target.data.loops[face.loop_start].edge_index].hide = True
+        # A user attribute with the temporary label name must travel with the
+        # mesh just like other face attributes and retain its original data.
+        name = split_utils.LABEL_ATTRIBUTE
+        attribute = target.data.attributes.new(name, 'INT', 'FACE')
+        attribute.data.foreach_set('value', [77] * len(labels))
+
+        self.split_via_operator(references, target)
+        parts = {obj[SOURCE_KEY]: obj for obj in scene.objects if obj.get(SOURCE_KEY)}
+        for index, reference in enumerate(references):
+            mesh = parts[reference.name].data
+            self.assertEqual(labels.count(index), len(mesh.polygons))
+            for domain in (mesh.polygons, mesh.vertices, mesh.edges):
+                self.assertEqual(int(index == 1), sum(element.hide for element in domain))
+            self.assertEqual({77}, {value.value for value in mesh.attributes[name].data})
+            self.assertEqual([name], [attr.name for attr in mesh.attributes
+                                      if attr.name.startswith(name)])
+
 
 class MaterialTests(PartSplitTestCase):
     """The material slot shrink keeps a part looking like one submesh."""
@@ -575,6 +771,25 @@ class DiagnosticTests(PartSplitTestCase):
         with self.assertRaises(RuntimeError) as caught:
             bpy.ops.mimi.part_split_split()
         self.assertIn("A_mid", str(caught.exception))
+
+    def test_color_preview_includes_faces_added_in_edit_mode(self):
+        references, target = make_reference_pair()
+        scene = bpy.context.scene
+        reserve_reference(scene, references)
+        scene.mimi_part_split_target = target
+        select_objects([target], active=target)
+        bpy.ops.object.mode_set(mode='EDIT')
+        bpy.ops.mesh.select_all(action='SELECT')
+        bpy.ops.mesh.subdivide(number_cuts=1)
+        edited_mesh = bmesh.from_edit_mesh(target.data)
+        expected_loops = sum(len(face.loops) for face in edited_mesh.faces)
+        self.assertGreater(expected_loops, len(target.data.loops))
+
+        self.assertEqual({'FINISHED'}, bpy.ops.mimi.part_split_preview())
+        self.assertEqual('OBJECT', bpy.context.mode)
+        attribute = target.data.color_attributes[split_utils.PREVIEW_ATTRIBUTE]
+        self.assertEqual(expected_loops, len(attribute.data))
+        self.assertTrue(all(item.color[3] == 1.0 for item in attribute.data))
         self.assertEqual(
             0, len([obj for obj in scene.objects if obj.get(SOURCE_KEY)]))
 
@@ -650,6 +865,20 @@ class TargetGroupTests(PartSplitTestCase):
                  if obj.type == 'MESH' and obj.get(SOURCE_KEY)}
         self.assertEqual({"bone_left"}, dominant_group(parts["A_left"]))
         self.assertEqual({"bone_mid"}, dominant_group(parts["A_mid"]))
+
+    def test_empty_source_group_clears_old_same_name_weights(self):
+        references, target = make_reference_pair()
+        source = references[0]
+        source.vertex_groups.new(name="empty_source_group")
+        self.add_own_group(target, name="empty_source_group")
+
+        scene = self.split_via_operator(references, target)
+        part = next(obj for obj in scene.objects if obj.get(SOURCE_KEY) == source.name)
+        group_index = part.vertex_groups["empty_source_group"].index
+        # The group exists on both meshes, but the reference has no members.
+        self.assertFalse(any(group.group == group_index
+                             for vertex in part.data.vertices for group in vertex.groups))
+        self.assertEqual({"bone_left"}, dominant_group(part))
 
 
 class SmallPartTests(PartSplitTestCase):

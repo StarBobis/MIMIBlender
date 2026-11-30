@@ -84,6 +84,10 @@ BASE_KEY = "mimi_part_split_base"
 # separation. It is removed again from every part before the operator ends.
 LABEL_ATTRIBUTE = "mimi_part_split_label"
 
+# Native Edit Mode separation ignores hidden geometry. These mesh layers can
+# travel as ordinary attributes during the cut and regain their names after it.
+_HIDE_ATTRIBUTES = (".hide_vert", ".hide_edge", ".hide_poly")
+
 # Temporary corner colour attribute written by the preview button.
 PREVIEW_ATTRIBUTE = "mimi_part_split_preview"
 
@@ -815,6 +819,7 @@ def split_by_copy(target, labels, names, source_names, name_format,
     Returns the list of created objects. A part that received no face is
     skipped instead of leaving an empty object behind.
     """
+    ensure_object_mode()
     mesh = target.data
     base_name = base_name or target.name
     if len(labels) != len(mesh.polygons):
@@ -895,12 +900,10 @@ def share_modifiers(created_objects, source_object):
     the whole stack at once, which is what the original add-on did and what
     keeps a posed reference and a rebuilt part consistent.
     """
-    try:
-        bpy.ops.object.select_all(action='DESELECT')
-    except RuntimeError:
-        # A restricted context (background run) cannot deselect this way; the
-        # loop below still sets the flags it needs.
-        pass
+    # Limit the native link operation to the parts, including when references
+    # were selected before the split or an object operator cannot deselect them.
+    for obj in bpy.context.selected_objects:
+        obj.select_set(False)
     for obj in created_objects:
         obj.select_set(True)
     source_object.select_set(True)
@@ -911,6 +914,32 @@ def share_modifiers(created_objects, source_object):
         # A missing modifier list must not lose the whole split result, so the
         # failure is printed and the parts stay without modifiers.
         print("[PartSplit] modifier copy failed: %s" % error)
+
+
+def shared_mesh_error(mesh):
+    """Describe a mesh used by several objects, ignoring non-object users."""
+    # Most meshes have one user, so drawing the panel does not scan the scene.
+    if mesh.users <= 1:
+        return None
+    users = sum(obj.type == 'MESH' and obj.data == mesh for obj in bpy.data.objects)
+    if users > 1:
+        return "The target mesh is shared by multiple objects. Make it single user first."
+    return None
+
+
+def mesh_has_faces(mesh):
+    """Check the live edit mesh when pending changes have changed its faces."""
+    if mesh.is_editmode:
+        return bool(bmesh.from_edit_mesh(mesh).faces)
+    return bool(mesh.polygons)
+
+
+def ensure_object_mode():
+    """Commit any pending Edit Mode changes before reading mesh data."""
+    if bpy.context.mode != 'OBJECT':
+        bpy.ops.object.mode_set(mode='OBJECT')
+        if bpy.context.mode != 'OBJECT':
+            raise RuntimeError("Switch to Object Mode before using Part Split.")
 
 
 def split_by_edit_mode(target, face_part_labels, names, source_names,
@@ -927,6 +956,9 @@ def split_by_edit_mode(target, face_part_labels, names, source_names,
     identified again after they exist.
     """
     mesh = target.data
+    if error := shared_mesh_error(mesh):
+        raise RuntimeError(error)
+    ensure_object_mode()
     base_name = base_name or target.name
     if len(face_part_labels) != len(mesh.polygons):
         raise RuntimeError(
@@ -941,115 +973,92 @@ def split_by_edit_mode(target, face_part_labels, names, source_names,
         raise RuntimeError(
             "%d part name(s) but %d source name(s)" % (len(names), len(source_names)))
 
-    # A mesh shared through a linked duplicate cannot be separated safely: the
-    # operator would edit the mesh both objects point at. Refusing with a clear
-    # message is better than producing a second object of garbage.
-    users = [obj for obj in bpy.data.objects
-             if obj.type == 'MESH' and obj.data is mesh]
-    if len(users) > 1:
-        raise RuntimeError(
-            "the target mesh is shared by %d objects; make it single user first"
-            % len(users))
-
-    # The label attribute can only be written while the object is in Object
-    # Mode. In a multi-object Edit Mode session Blender keeps the attribute
-    # data detached and every write raises IndexError, so leaving Edit Mode has
-    # to happen before the attribute is created, not after.
-    try:
-        bpy.ops.object.select_all(action='DESELECT')
-    except RuntimeError:
-        pass
+    # Only clear object selection after exiting Edit Mode. Any other selected
+    # meshes would otherwise go back into Edit Mode alongside the target, and
+    # mesh.separate would also cut their selected faces.
+    for obj in bpy.context.selected_objects:
+        obj.select_set(False)
     target.select_set(True)
     bpy.context.view_layer.objects.active = target
-    if bpy.context.mode != 'OBJECT':
-        try:
-            bpy.ops.object.mode_set(mode='OBJECT')
-        except RuntimeError as error:
-            print("[PartSplit] could not leave Edit Mode: %s" % error)
 
-    existing = mesh.attributes.get(LABEL_ATTRIBUTE)
-    if existing is not None:
-        mesh.attributes.remove(existing)
+    # Blender assigns a unique name if the mesh already owns this attribute.
+    # Keep the user attribute and use the generated name throughout the cut.
     attribute = mesh.attributes.new(LABEL_ATTRIBUTE, 'INT', 'FACE')
-    if len(attribute.data) != len(face_part_labels):
-        raise RuntimeError(
-            "the mesh has %d faces but %d labels were supplied"
-            % (len(attribute.data), len(face_part_labels)))
-    for index, label in enumerate(face_part_labels):
-        attribute.data[index].value = label
-
-    created = []
-    target.select_set(True)
-    bpy.context.view_layer.objects.active = target
-
-    entered_edit_mode = False
+    label_name = attribute.name
+    created = [target]
+    hidden_layers = {}
+    tool_settings = bpy.context.tool_settings
+    selection_mode = tuple(tool_settings.mesh_select_mode)
     try:
-        bpy.ops.object.mode_set(mode='EDIT')
-        entered_edit_mode = True
-        bpy.context.tool_settings.mesh_select_mode = (False, False, True)
+        attribute.data.foreach_set('value', face_part_labels)
+        # Temporarily rename the hide layers so every planned face can be cut.
+        # Separation carries the hidden state with each output's topology.
+        for original_name in _HIDE_ATTRIBUTES:
+            hidden = mesh.attributes.get(original_name)
+            if hidden is not None:
+                hidden.name = LABEL_ATTRIBUTE + original_name
+                hidden_layers[hidden.name] = original_name
 
-        # Part zero stays in the target object, so only the later parts are
-        # separated. The parts are cut in the same order the user sees them.
-        for part_index in range(1, len(names)):
-            bm = bmesh.from_edit_mesh(target.data)
-            layer = bm.faces.layers.int.get(LABEL_ATTRIBUTE)
-            if layer is None:
-                raise RuntimeError("the part label attribute disappeared")
-            bm.faces.ensure_lookup_table()
-            selected_any = False
-            for face in bm.faces:
-                selected = face[layer] == part_index
-                face.select_set(selected)
-                if selected:
-                    selected_any = True
-            bm.select_flush(True)
-            bmesh.update_edit_mesh(target.data)
-            if not selected_any:
-                continue
-            before = set(bpy.data.objects)
-            bpy.ops.mesh.separate(type='SELECTED')
-            for obj in set(bpy.data.objects) - before:
-                if obj.type == 'MESH':
-                    created.append(obj)
+        try:
+            bpy.ops.object.mode_set(mode='EDIT')
+            if set(bpy.context.objects_in_mode) != {target}:
+                raise RuntimeError("Could not isolate the target mesh for Part Split.")
+            tool_settings.mesh_select_mode = (False, False, True)
+
+            # Part zero stays in the target, so only later parts are separated.
+            for part_index in range(1, len(names)):
+                bm = bmesh.from_edit_mesh(target.data)
+                layer = bm.faces.layers.int.get(label_name)
+                if layer is None:
+                    raise RuntimeError("the part label attribute disappeared")
+                selected_any = False
+                for face in bm.faces:
+                    selected = face[layer] == part_index
+                    face.select_set(selected)
+                    selected_any |= selected
+                bm.select_flush(True)
+                bmesh.update_edit_mesh(target.data)
+                if not selected_any:
+                    continue
+                before = set(bpy.data.objects)
+                bpy.ops.mesh.separate(type='SELECTED')
+                created.extend(obj for obj in set(bpy.data.objects) - before
+                               if obj.type == 'MESH')
+        finally:
+            ensure_object_mode()
+            tool_settings.mesh_select_mode = selection_mode
+
+        named = []
+        for obj in created:
+            part_index = _part_index_of_object(obj, names, label_name)
+            # Blender copies custom properties when separating an object. The
+            # rest part must not inherit a weight source from an earlier cut.
+            if SOURCE_KEY in obj.keys():
+                del obj[SOURCE_KEY]
+            if source_names[part_index]:
+                obj[SOURCE_KEY] = source_names[part_index]
+            new_name = part_name(name_format, base_name,
+                                 names[part_index], part_index + 1)
+            obj.name = new_name
+            obj.data.name = new_name
+            if len(obj.data.polygons):
+                named.append(obj)
+        return named
     finally:
-        if entered_edit_mode:
-            try:
-                bpy.ops.object.mode_set(mode='OBJECT')
-            except RuntimeError as error:
-                print("[PartSplit] could not leave Edit Mode: %s" % error)
-
-    # The target keeps part zero, which is the first entry of the plan.
-    created.insert(0, target)
-
-    named = []
-    for obj in created:
-        part_index = _part_index_of_object(obj, names)
-        attribute_of_part = obj.data.attributes.get(LABEL_ATTRIBUTE)
-        if attribute_of_part is not None:
-            obj.data.attributes.remove(attribute_of_part)
-        # Blender copies custom properties with the separated object, so a part
-        # cut from an earlier split result would keep that old source name.
-        # A stale source makes a rest part look weightable and sends it through
-        # a transfer meant for a part that really has a reference. Clearing it
-        # first makes the name below the only source of truth.
-        if SOURCE_KEY in obj.keys():
-            del obj[SOURCE_KEY]
-        if source_names[part_index]:
-            obj[SOURCE_KEY] = source_names[part_index]
-        new_name = part_name(name_format, base_name,
-                             names[part_index], part_index + 1)
-        obj.name = new_name
-        obj.data.name = new_name
-        # An object that ended up without faces is not a part; dropping it
-        # keeps the report honest about how many parts the model really has.
-        if len(obj.data.polygons):
-            named.append(obj)
-    return named
+        for obj in created:
+            attributes = obj.data.attributes
+            for layer_name, original_name in hidden_layers.items():
+                hidden = attributes.get(layer_name)
+                if hidden is not None:
+                    hidden.name = original_name
+            label = attributes.get(label_name)
+            if label is not None:
+                attributes.remove(label)
 
 
-def _part_index_of_object(obj, names):
+def _part_index_of_object(obj, names, label_name):
     """Return the part number stored in a separated object's face attribute."""
-    attribute = obj.data.attributes.get(LABEL_ATTRIBUTE)
+    attribute = obj.data.attributes.get(label_name)
     if attribute is not None and len(attribute.data):
         value = int(attribute.data[0].value)
         if 0 <= value < len(names):
@@ -1068,12 +1077,8 @@ def split_object(target, face_part_labels, names, source_names, name_format,
     """
     # Both paths are refused here, so a shared mesh cannot slip through the copy
     # path, which never reaches split_by_edit_mode's own check.
-    users = [obj for obj in bpy.data.objects
-             if obj.type == 'MESH' and obj.data is target.data]
-    if len(users) > 1:
-        raise RuntimeError(
-            "the target mesh is shared by %d objects; make it single user first"
-            % len(users))
+    if error := shared_mesh_error(target.data):
+        raise RuntimeError(error)
 
     if target.data.shape_keys:
         created = split_by_edit_mode(
@@ -1287,11 +1292,11 @@ def transfer_vertex_groups(source, targets, mode=MATCH_SURFACE, clean=True,
                     continue
                 batches.setdefault((target_group, bucket), []).append(vertex.index)
 
-        # Clear the groups this transfer owns before writing, so a vertex that
-        # ended up with no weight is not left with a stale old influence.
+        # Replace every source group, including ones with no sampled weights.
+        # Clearing only nonempty batches leaves stale influences in empty groups.
         written_groups = {group_index for group_index, _bucket in batches}
         all_vertices = [vertex.index for vertex in target.data.vertices]
-        for group_index in written_groups:
+        for group_index in target_group_index.values():
             target.vertex_groups[group_index].remove(all_vertices)
 
         for (group_index, bucket), vertices in batches.items():
