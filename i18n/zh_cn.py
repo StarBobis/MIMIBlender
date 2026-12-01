@@ -1179,7 +1179,7 @@ TRANSLATIONS_ZH_CN = {
     "Target Object": "目标物体",
     "Add Pair": "添加一对",
     "Remove Pair": "移除一对",
-    "This node only works under game presets that support cross-IB rendering": "此节点仅在支持跨IB渲染的游戏预设下生效",
+    "This preset skips cross-IB pairs during export": "当前预设导出时会跳过跨IB配对",
     "Each row: source object's draws are rendered in the target object's draw call": "每一行：源头物体的绘制会在目标物体的 DrawCall 中渲染",
 
     # ---- Addon updater: sidebar panel and operator labels ----

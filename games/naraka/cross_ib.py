@@ -154,7 +154,7 @@ def _apply_time_switch_batch(blueprint_model, time_node, desired_host_by_draw_id
         )
 
     LOG.info(
-        "Naraka Cross-IB: timeline '" + node_label + "' -> host '" + host_object_name
+        GlobalConfig.logic_name + " Cross-IB: timeline '" + node_label + "' -> host '" + host_object_name
         + "' (Submesh '" + host_submesh_name + "'): " + str(marked_count)
         + " draw(s) marked, " + str(skipped_count) + " skipped"
     )

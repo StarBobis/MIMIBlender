@@ -199,7 +199,7 @@ def main():
     check(cross_ib_support.supports_cross_ib(logic_name_class.PGR),
           "PGR is offered because its exporter owns the cross-IB sections")
     check(not cross_ib_support.supports_cross_ib(logic_name_class.GIMI),
-          "a preset without the exporter code is not offered")
+          "GIMI has no cross-IB export backend")
     check(cross_ib_support.CROSS_IB_ERROR_PREFIX == "Cross-IB Render: ",
           "every preset reports with the same diagnostic prefix")
 
@@ -233,6 +233,10 @@ def main():
     support.load_module_by_path(
         TEST_PKG + ".games.base.standard_exporter",
         os.path.join(ROOT, "games", "base", "standard_exporter.py"),
+    )
+    support.load_module_by_path(
+        TEST_PKG + ".games.base.cross_ib",
+        os.path.join(ROOT, "games", "base", "cross_ib.py"),
     )
     gf2_exporter_module = support.load_module_by_path(
         TEST_PKG + ".games.gf2.exporter",

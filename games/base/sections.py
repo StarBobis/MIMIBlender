@@ -65,7 +65,19 @@ def add_unity_vs_texture_override_vb_sections(ini_builder: M_IniBuilder, drawib_
     ini_builder.append_section(texture_override_vb_section)
 
 
-def add_unity_vs_texture_override_ib_sections(ini_builder: M_IniBuilder, drawib_model, blueprint_model):
+def _append_submesh_draws(section, drawib_model, submesh_model, cross_ib):
+    # The host's texture and shader setup is already in effect here. Draw its
+    # own objects first, then switch geometry for any guests of this Submesh.
+    draws = submesh_model.drawcall_model_list
+    if cross_ib is not None:
+        draws = cross_ib.local_draw_calls(submesh_model)
+    for line in M_IniHelper.get_drawindexed_str_list(draws, obj_name_draw_offset_dict=drawib_model.obj_name_draw_offset):
+        section.append(line)
+    if cross_ib is not None:
+        cross_ib.append_cross_ib_lines(section, drawib_model, submesh_model)
+
+
+def add_unity_vs_texture_override_ib_sections(ini_builder: M_IniBuilder, drawib_model, blueprint_model, cross_ib=None):
     """IB overrides: skip every original draw and re-emit it with the mod IB."""
     texture_override_ib_section = M_IniSection(M_SectionType.TextureOverrideIB)
     draw_ib = drawib_model.draw_ib
@@ -104,11 +116,7 @@ def add_unity_vs_texture_override_ib_sections(ini_builder: M_IniBuilder, drawib_
                 if texture_markup_info.mark_type in ("Slot", "SharedSlot"):
                     texture_override_ib_section.append(texture_markup_info.mark_slot + " = " + texture_markup_info.get_resource_name())
 
-        for drawindexed_str in M_IniHelper.get_drawindexed_str_list(
-            submesh_model.drawcall_model_list,
-            obj_name_draw_offset_dict=drawib_model.obj_name_draw_offset,
-        ):
-            texture_override_ib_section.append(drawindexed_str)
+        _append_submesh_draws(texture_override_ib_section, drawib_model, submesh_model, cross_ib)
 
     ini_builder.append_section(texture_override_ib_section)
 
@@ -254,7 +262,7 @@ def add_unity_cs_texture_override_vb_sections(ini_builder: M_IniBuilder, drawib_
     ini_builder.append_section(texture_override_vb_section)
 
 
-def add_unity_cs_texture_override_ib_sections(ini_builder: M_IniBuilder, drawib_model, blueprint_model):
+def add_unity_cs_texture_override_ib_sections(ini_builder: M_IniBuilder, drawib_model, blueprint_model, cross_ib=None):
     """IB overrides (compute path): skip every original draw and re-emit it
     manually with the modded index buffer."""
     texture_override_ib_section = M_IniSection(M_SectionType.TextureOverrideIB)
@@ -310,11 +318,7 @@ def add_unity_cs_texture_override_ib_sections(ini_builder: M_IniBuilder, drawib_
                 if texture_markup_info.mark_type in ("Slot", "SharedSlot"):
                     texture_override_ib_section.append(texture_markup_info.mark_slot + " = " + texture_markup_info.get_resource_name())
 
-        for drawindexed_str in M_IniHelper.get_drawindexed_str_list(
-            submesh_model.drawcall_model_list,
-            obj_name_draw_offset_dict=drawib_model.obj_name_draw_offset,
-        ):
-            texture_override_ib_section.append(drawindexed_str)
+        _append_submesh_draws(texture_override_ib_section, drawib_model, submesh_model, cross_ib)
 
         if not d3d11_game_type.GPU_PreSkinning:
             if len(blueprint_model.keyname_mkey_dict.keys()) != 0:

@@ -94,6 +94,10 @@ def install_global_config_stub():
         Naraka = "Naraka"
         GF2 = "GF2"
         PGR = "PGR"
+        CPUSkinning = "CPUSkinning"
+        HIMI = "HIMI"
+        NarakaM = "NarakaM"
+        AILIMIT = "AILIMIT"
 
     class GlobalConfig:
         # Only the branch key sections read the mod number, and those are not
@@ -281,6 +285,8 @@ def render_naraka_ib(modules, drawib_model, cross_ib_host_entries=None):
     # needs the cross-IB bookkeeping, so the instance is built empty-handed.
     exporter = exporter_class.__new__(exporter_class)
     exporter.cross_ib_host_entries = cross_ib_host_entries or {}
+    # The constructor normally sets up interaction picking for this loop.
+    exporter.interaction_data = {}
     exporter.usable_shapekey_drawib_model_list = []
 
     builder = modules.m_ini_builder.M_IniBuilder()

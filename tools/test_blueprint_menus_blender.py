@@ -33,9 +33,15 @@ class MenuLayout:
         # Real RNA lookup rejects entries pointing to unregistered operators.
         namespace, name = identifier.split('.')
         getattr(getattr(bpy.ops, namespace), name).get_rna_type()
-        properties = SimpleNamespace()
+        properties = SimpleNamespace(context=getattr(self, 'operator_context', None))
         self.operators.append((identifier, properties))
         return properties
+
+    def row(self):
+        # A row inherits its parent's operator list and has its own context.
+        row = MenuLayout()
+        row.operators = self.operators
+        return row
 
     def menu(self, identifier, **kwargs):
         # Submenus must also exist after the complete add-on registers.
@@ -83,12 +89,12 @@ class BlueprintMenuTests(unittest.TestCase):
                     'MIMINode_Object_Info', 'MIMINode_Object_List',
                     'MIMINode_Object_Group', 'MIMINode_Result_Output',
                     'MIMINode_Face_Mod_Export', 'MIMINode_SwitchKey', 'NodeFrame',
+                    'MIMINode_NarakaCrossIBRender',
                 }.issubset(nodes))
                 self.assertEqual(set(layout.menus), {'MIMI_MT_texture_assign', 'MIMI_MT_dynamic_mod'})
                 # Keep preset-specific capabilities confined to their games.
                 # Explicit expectations avoid testing a helper against itself.
                 self.assertEqual('MIMINode_WWMI_Mod_Info' in nodes, preset == 'WWMI')
-                self.assertEqual('MIMINode_NarakaCrossIBRender' in nodes, preset in {'Naraka', 'GF2', 'PGR'})
                 for node_type in nodes:
                     node = self.tree.nodes.new(node_type)
                     self.tree.nodes.remove(node)
@@ -114,9 +120,33 @@ class BlueprintMenuTests(unittest.TestCase):
         # exposes NODE_MT_add when the blueprint selection is empty.
         layout = self.draw(menus.draw_node_context_menu)
         self.assertEqual({name for name, _ in layout.operators}, {
+            'node.add_node',
             'mimi.make_group', 'mimi.align_nodes', 'mimi.batch_connect_nodes',
             'mimi.refresh_blueprint', 'mimi.batch_set_selected_object_node_submesh',
         })
+
+    def test_right_click_adds_cross_ib_without_a_preset_or_selection_requirement(self):
+        # The direct entry must work before choosing a game and with nodes
+        # selected, where Blender's own context menu omits the Add submenu.
+        selected = self.tree.nodes.new('MIMINode_Object_Info')
+        for preset in ('', LogicName.GIMI, LogicName.HIMI, LogicName.Naraka):
+            for has_selection in (False, True):
+                with self.subTest(preset=preset, selected=has_selection), patch.object(GlobalConfig, 'logic_name', preset):
+                    selected.select = has_selection
+                    layout = self.draw(menus.draw_node_context_menu)
+                    entry, = (props for name, props in layout.operators if name == 'node.add_node')
+                    self.assertEqual(entry.type, 'MIMINode_NarakaCrossIBRender')
+                    self.assertEqual(entry.context, 'INVOKE_REGION_WIN')
+                    self.assertTrue(entry.use_transform)
+                    # Execute the menu's registered operator on the real tree.
+                    # Interactive invocation additionally attaches it to the cursor.
+                    region = next(r for r in self.area.regions if r.type == 'WINDOW')
+                    with bpy.context.temp_override(area=self.area, region=region):
+                        self.assertEqual(bpy.ops.node.add_node(type=entry.type), {'FINISHED'})
+                    node = self.tree.nodes.active
+                    self.assertEqual(node.bl_idname, entry.type)
+                    self.assertEqual(len(node.pairs), 0)
+                    self.tree.nodes.remove(node)
 
     def test_other_editors_stay_unchanged(self):
         # Shared Blender menu hooks must not leak blueprint commands into

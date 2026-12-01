@@ -3,8 +3,8 @@ Cross-IB blueprint nodes.
 
 This module holds the cross-IB render configuration node.  The node class
 lives with the Naraka preset because that is where the feature started, but
-it is offered to every preset listed in common/cross_ib_support.py: the node
-only stores configuration, and the preset decides how the pairs become INI.
+it can be added to any blueprint. The current exporter determines whether
+the configured pairs will be written to its INI.
 
 The node is standalone (no sockets, no connections required) and stores
 source -> target object pairs. At mod generation time every pair is
@@ -131,7 +131,7 @@ class MIMINode_NarakaCrossIBRender(MIMINodeBase):
 
     def draw_buttons(self, context, layout):
         if not supports_cross_ib(GlobalConfig.logic_name):
-            layout.label(text=tr("This node only works under game presets that support cross-IB rendering"), icon='ERROR')
+            layout.label(text=tr("This preset skips cross-IB pairs during export"), icon='INFO')
 
         layout.label(text=tr("Each row: source object's draws are rendered in the target object's draw call"), icon='INFO')
 

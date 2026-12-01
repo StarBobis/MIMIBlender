@@ -17,6 +17,7 @@ Run with:
 import sys
 import types
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE_NAME = "naraka_cross_ib_test_addon"
@@ -25,6 +26,8 @@ package.__path__ = [str(ROOT)]
 sys.modules[PACKAGE_NAME] = package
 
 from naraka_cross_ib_test_addon.common.global_config import GlobalConfig, LogicName
+from naraka_cross_ib_test_addon.common.m_ini_builder import M_IniBuilder
+from naraka_cross_ib_test_addon.games import get_exporter_class, get_tree_post_processor
 from naraka_cross_ib_test_addon.model.draw_call_model import DrawCallModel
 from naraka_cross_ib_test_addon.blueprint.blueprint_node_group import GROUP_NODE_IDNAME
 from naraka_cross_ib_test_addon.blueprint.blueprint_node_time_switch import (
@@ -295,6 +298,76 @@ def test_pgr_uses_the_shared_cross_ib_path():
     print("PASS: PGR uses the shared cross-IB blueprint path")
 
 
+def test_unity_cross_ib_ini():
+    # Use the production preset registry, post-processor and INI builders.
+    # Only the extracted meshes and their captured layouts are fixtures.
+    sys.path.insert(0, str(ROOT / "tools"))
+    import test_gf2_cross_ib as fixture
+    import test_naraka_shapekeys as buffers
+
+    def render(preset, host_model, guest_model):
+        # Resolve the exporter through the same registry used by Generate Mod.
+        blueprint = fixture.FakeBlueprintModel([host_model, guest_model])
+        with patch.object(GlobalConfig, "logic_name", preset):
+            exporter = get_exporter_class(preset)(blueprint)
+            builder = M_IniBuilder()
+            for drawib in exporter.drawib_model_list:
+                exporter.add_drawib_sections(builder, drawib)
+            return "\n".join(line for section in builder.ini_section_list for line in section.SectionLineList)
+
+    # The standalone node remains editable when the current exporter skips it.
+    assert get_tree_post_processor(LogicName.GIMI) is None
+    for preset, gpu in ((LogicName.CPUSkinning, False), (LogicName.HIMI, True),
+                        (LogicName.AILIMIT, False), (LogicName.AILIMIT, True), (LogicName.NarakaM, True)):
+        host = make_draw("Host", HOST_SUBMESH)
+        guest = make_draw("Guest", GUEST_SUBMESH)
+        local = make_draw("Local", GUEST_SUBMESH)
+        for draw in (host, guest, local):
+            draw.index_count = 3
+        guest.work_key_list = [types.SimpleNamespace(key_name="$switch", tmp_value=1)]
+        model = make_model([host, guest, local], [])
+        assert get_tree_post_processor(preset) is apply_cross_ib_render_nodes
+        run_with_logic(preset, make_tree([make_cross_node([("Guest", "Host")])]), model)
+
+        guest_part = fixture.build_submesh(GUEST_SUBMESH, 3, [guest, local])
+        host_part = fixture.build_submesh(HOST_SUBMESH, 0, [host])
+        guest_model = fixture.build_drawib_model(buffers, "12345678", "Guest", [guest_part], gpu)
+        host_model = fixture.build_drawib_model(buffers, "abcdef01", "Host", [host_part], False)
+        guest_model.obj_name_draw_offset = {id(guest): 90, id(local): 30}
+        expected_slots = {"vb0"}
+        if gpu:
+            expected_slots.add("vb1")
+            # HIMI reads Blend in vb1 during skinning and Texcoord from vb1
+            # during drawing. Compute presets feed Position and Blend via CS.
+            slots = guest_model.d3d11_game_type.CategoryExtractSlotDict
+            if preset == LogicName.HIMI:
+                slots["Blend"] = "vb1"
+            else:
+                slots.update(Position="cs-t0", Blend="cs-t1")
+
+        ini = render(preset, host_model, guest_model)
+        host_ini = fixture.extract_ini_block(ini, "[TextureOverride_abcdef01_" + HOST_SUBMESH + "]")
+        guest_ini = fixture.extract_ini_block(ini, "[TextureOverride_12345678_" + GUEST_SUBMESH + "]")
+        assert "drawindexed = 3,30,0" in guest_ini
+        assert "drawindexed = 3,90,0" not in guest_ini and ini.count("drawindexed = 3,90,0") == 1
+        assert host_ini.index("drawindexed = 3,0,0") < host_ini.index("ib = Resource12345678_")
+        assert host_ini.index("if $switch == 1") < host_ini.index("drawindexed = 3,90,0") < host_ini.index("endif")
+        # Every captured slot needs a declaration and a rebind before the draw.
+        assert {line.split(" = ref ")[1] for line in guest_ini.splitlines() if "_BK_" in line} == expected_slots
+        for slot in expected_slots:
+            backup = "Resource_" + guest_model.get_submesh_unique_key(guest_part) + "_BK_" + slot.upper()
+            assert "[" + backup + "]" in ini and backup + " = ref " + slot in guest_ini
+            assert host_ini.index(slot + " = " + backup) < host_ini.index("drawindexed = 3,90,0")
+
+        # Removing the pair must put the draw back with its local sibling.
+        guest.cross_render_at_submesh = ""
+        text = render(preset, host_model, guest_model)
+        local_ini = fixture.extract_ini_block(text, "[TextureOverride_12345678_" + GUEST_SUBMESH + "]")
+        assert "_BK_" not in text and text.count("drawindexed = 3,90,0") == 1
+        assert "drawindexed = 3,90,0" in local_ini and "drawindexed = 3,30,0" in local_ini
+        print("PASS:", preset, "GPU" if gpu else "CPU", "cross-IB slots, offsets and conditional draw")
+
+
 def main():
     # The provenance helper itself must stay stable because the parser and the
     # post-processor independently rebuild it from the same node.
@@ -313,6 +386,7 @@ def main():
     test_source_equal_to_target_is_rejected()
     test_support_list_decides_the_preset()
     test_pgr_uses_the_shared_cross_ib_path()
+    test_unity_cross_ib_ini()
     print("ALL NARAKA CROSS-IB BATCH CHECKS PASSED")
     return 0
 

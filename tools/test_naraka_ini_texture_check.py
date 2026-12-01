@@ -68,6 +68,10 @@ def install_global_config_stub():
         Naraka = "Naraka"
         GF2 = "GF2"
         PGR = "PGR"
+        CPUSkinning = "CPUSkinning"
+        HIMI = "HIMI"
+        NarakaM = "NarakaM"
+        AILIMIT = "AILIMIT"
 
     class GlobalConfig:
         # The generated Mod number is only used by the branch key sections.
@@ -212,6 +216,8 @@ def export_naraka_ib_section(exporter_module):
     # skipped: it would demand a full blueprint model.
     exporter = exporter_class.__new__(exporter_class)
     exporter.cross_ib_host_entries = {}
+    # This fixture bypasses the constructor and has no interaction nodes.
+    exporter.interaction_data = {}
     exporter.usable_shapekey_drawib_model_list = []
 
     ini_builder = exporter_module.M_IniBuilder()

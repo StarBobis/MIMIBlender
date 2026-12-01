@@ -6,7 +6,6 @@ import bpy
 
 # Menu drawing also needs the preset identifiers used by conditional entries.
 from ..common.global_config import GlobalConfig, LogicName
-from ..common.cross_ib_support import supports_cross_ib
 from ..common.interaction import backend as interaction_backend
 from ..common import texture_format_service
 from ..i18n.i18n import I18nOperator, tr, translatable
@@ -1063,6 +1062,16 @@ class MIMIMT_DynamicModMenu(bpy.types.Menu):
         layout.operator("node.add_node", text=tr("ShapeKey Real-time Based Dynamic Mod"), icon='SHAPEKEY_DATA').type = "MIMINode_TimeShapeKey"
 
 
+def _draw_cross_ib_entry(layout):
+    # A context menu with selected nodes may inherit EXEC_REGION_WIN. Invoke
+    # inside a separate row so Blender places this node at the mouse cursor.
+    row = layout.row()
+    row.operator_context = 'INVOKE_REGION_WIN'
+    op = row.operator("node.add_node", text=tr("Cross-IB Render"), icon='LINKED')
+    op.type = "MIMINode_NarakaCrossIBRender"
+    op.use_transform = True
+
+
 def draw_node_add_menu(self, context):
     if not isinstance(context.space_data, bpy.types.SpaceNodeEditor):
         return
@@ -1085,11 +1094,7 @@ def draw_node_add_menu(self, context):
     # so the flat add menu stays short and readable.
     layout.menu(MIMIMT_TextureAssignMenu.bl_idname, icon='TEXTURE')
     layout.menu(MIMIMT_DynamicModMenu.bl_idname, icon='TIME')
-    # The cross-IB render node only produces INI for the presets that list
-    # cross-IB export support, so only offer it there to keep the other
-    # presets' menus clean.
-    if supports_cross_ib(GlobalConfig.logic_name):
-        layout.operator("node.add_node", text=tr("Cross-IB Render"), icon='LINKED').type = "MIMINode_NarakaCrossIBRender"
+    _draw_cross_ib_entry(layout)
     # The interaction deformation node needs a preset backend, so it is
     # only offered by the presets that can actually run it.
     if GlobalConfig.logic_name == 'Naraka':
@@ -1104,7 +1109,7 @@ def draw_node_add_menu(self, context):
 
 
 def draw_node_context_menu(self, context):
-    """Add batch connection options to the node editor context menu"""
+    """Add blueprint creation and editing actions to the right-click menu."""
     if not isinstance(context.space_data, bpy.types.SpaceNodeEditor):
         return
     if context.space_data.tree_type != 'MIMIBlueprintTreeType':
@@ -1112,6 +1117,7 @@ def draw_node_context_menu(self, context):
     
     layout = self.layout
     layout.separator()
+    _draw_cross_ib_entry(layout)
     layout.operator("mimi.make_group", text=tr("Make Group"), icon='NODETREE')
     layout.operator("mimi.align_nodes", text=tr("Align Nodes in Grid"), icon='GRID')
     layout.operator("mimi.batch_connect_nodes", text=tr("Batch Connect Nodes"), icon='LINKED')
