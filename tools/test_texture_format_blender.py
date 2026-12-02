@@ -17,6 +17,7 @@ from pathlib import Path
 import sys
 import tempfile
 import time
+from unittest.mock import patch
 
 import bpy
 
@@ -90,7 +91,7 @@ def make_png(tmp_dir, name, size=(32, 32)):
     return path
 
 
-def main():
+def main(tmp_dir):
     """Run every Blender-side check and return a process exit code."""
     failures = []
 
@@ -109,14 +110,24 @@ def main():
     properties = bpy.context.scene.mimi_global_properties
     check("switch property registered", hasattr(properties, "exact_texture_format"))
     check("filter property registered", hasattr(properties, "exact_texture_resize_filter"))
-    check("cache folder property registered", hasattr(properties, "texture_format_cache_folder"))
+    check("cache folder property is gone", not hasattr(properties, "texture_format_cache_folder"))
     items = widgets.manual_format_items(None, bpy.context)
     names = [item[0] for item in items]
     check("manual format list contains BC7", "BC7_UNORM_SRGB" in names, len(names))
 
+    # Old .blend files can retain the removed RNA setting as an ID property.
+    # Neither conversion nor cache clearing should use that directory.
+    legacy_cache = Path(tmp_dir) / "legacy-cache"
+    legacy_cache.mkdir()
+    legacy_entry = legacy_cache / "old.dds"
+    legacy_entry.write_bytes(b"old cache entry")
+    properties["texture_format_cache_folder"] = str(legacy_cache)
+    expected_cache = Path(tmp_dir) / service.CACHE_FOLDER_NAME / "texfmt-workspace"
+    check("automatic workspace cache ignores saved folder", Path(service.get_cache().root) == expected_cache)
+
     # 2. Original lookup by an explicit capture path.
+    tree = bpy.data.node_groups.new("texfmt_tree", base.MIMIBlueprintTree.bl_idname)
     if texconv.is_available():
-        tmp_dir = tempfile.mkdtemp(prefix="mimi_texfmt_blender_")
         original = make_dds(tmp_dir, "capture", "BC7_UNORM_SRGB")
         replacement = make_png(tmp_dir, "replacement")
         metadata, state, _detail, agreed = service.resolve_original(original_path=original)
@@ -125,7 +136,6 @@ def main():
         check("agreed path returned", agreed == original, agreed)
 
         # 3. Both global nodes must draw their new controls without an editor.
-        tree = bpy.data.node_groups.new("texfmt_tree", base.MIMIBlueprintTree.bl_idname)
         slot_node = tree.nodes.new('MIMINode_Texture_Global')
         row = slot_node.items.add()
         row.submesh = "94517393-0"
@@ -179,11 +189,20 @@ def main():
         check("cache size is reported", service.cache_size() > 0, service.cache_size())
 
         # 5. Clearing the cache removes the product and the index entry.
-        service.get_cache().clear()
-        service.clear_lookup_cache()
+        check("clear cache operator finished", bpy.ops.mimi.texture_format_clear_cache() == {'FINISHED'})
         check("cache cleared", service.get_cache().lookup(replacement) is None)
     else:
         print("SKIP: bundled texconv.exe is not available")
+
+    # The Mod output node exposes cache usage and clearing without a path picker.
+    output_node = tree.nodes.new('MIMINode_Result_Output')
+    output_layout = LayoutRecorder()
+    output_node.draw_buttons(bpy.context, output_layout)
+    check("output node hides cache folder", "texture_format_cache_folder" not in output_layout.properties)
+    cache_label = service.tr("Texture conversion cache: {size}").format(size="").strip()
+    check("output node shows cache usage", any(text.startswith(cache_label) for text in output_layout.labels))
+    check("output node keeps clear cache", "mimi.texture_format_clear_cache" in output_layout.operators)
+    check("legacy cache entry is untouched", legacy_entry.read_bytes() == b"old cache entry")
 
     addon.unregister()
     if failures:
@@ -193,4 +212,12 @@ def main():
     return 0
 
 
-sys.exit(main())
+# Keep the real conversion and cache cleanup confined to this test fixture.
+tmp_root = ROOT / "tmp"
+tmp_root.mkdir(exist_ok=True)
+with tempfile.TemporaryDirectory(prefix="mimi_texfmt_blender_", dir=tmp_root) as tmp_dir:
+    with (
+        patch.object(service.GlobalConfig, "path_appdata_local", return_value=tmp_dir),
+        patch.object(service.GlobalConfig, "get_workspace_name", return_value="texfmt-workspace"),
+    ):
+        sys.exit(main(tmp_dir))

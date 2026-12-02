@@ -87,15 +87,16 @@ class ExportTests(unittest.TestCase):
 
     def test_conversion_cache_cannot_write_original_source(self):
         # Cache creation is a write even before the Mod directory exists.
-        # A source-contained user override must fail with no source-byte changes.
-        # Native import/export context stays active only during bounded steps.
+        # Supply a source-contained cache path to exercise the export overlap check.
+        from MIMIBlender.common import texture_format_service as textures
         params = self.params()
-        params["settings"] = {"texture_format_cache_folder": str(self.source / "cache")}
+        cache_root = self.source / "cache"
         before = source_hashes(self.source)
-        result = self.finish(self.call("mod.export", params)["id"])
+        with patch.object(textures, "cache_root", return_value=str(cache_root)):
+            result = self.finish(self.call("mod.export", params)["id"])
         self.assertEqual(result["status"], "failed", result)
         self.assertEqual(result["error"]["code"], "SOURCE_WRITE_FORBIDDEN")
-        self.assertFalse((self.source / "cache").exists())
+        self.assertFalse(cache_root.exists())
         self.assertEqual(source_hashes(self.source), before)
 
     def test_user_mesh_edit_after_phase_yield_stops_native_writer(self):

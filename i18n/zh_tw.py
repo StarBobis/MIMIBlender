@@ -1420,8 +1420,6 @@ TRANSLATIONS_ZH_TW = {
     "Texture format conversion finished with {count} error(s)": "貼圖格式轉換完成，但有 {count} 個錯誤",
     "Texture format conversion finished": "貼圖格式轉換完成",
     "Texture Format Conversion": "貼圖格式轉換",
-    "Texture Conversion Cache Folder": "貼圖轉換快取資料夾",
-    "Converted replacement textures are stored in this folder; leave empty to use the default location": "轉換後的替換貼圖會儲存在此資料夾；留空則使用預設位置",
     "Texture conversion cache: {size}": "貼圖轉換快取：{size}",
     "Clear Cache": "清除快取",
     "{count} replacement texture(s) need conversion before export": "匯出前有 {count} 張替換貼圖需要轉換",

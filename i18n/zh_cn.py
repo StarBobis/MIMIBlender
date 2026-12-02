@@ -1416,8 +1416,6 @@ TRANSLATIONS_ZH_CN = {
     "Texture format conversion finished with {count} error(s)": "贴图格式转换完成，但有 {count} 个错误",
     "Texture format conversion finished": "贴图格式转换完成",
     "Texture Format Conversion": "贴图格式转换",
-    "Texture Conversion Cache Folder": "贴图转换缓存文件夹",
-    "Converted replacement textures are stored in this folder; leave empty to use the default location": "转换后的替换贴图保存在此文件夹；留空则使用默认位置",
     "Texture conversion cache: {size}": "贴图转换缓存：{size}",
     "Clear Cache": "清除缓存",
     "{count} replacement texture(s) need conversion before export": "导出前有 {count} 张替换贴图需要转换",

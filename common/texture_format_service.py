@@ -32,7 +32,7 @@ CACHE_FOLDER_NAME = "MIMIBlenderTextureCache"
 # Poll interval of the main-thread timer while a batch is running.
 TIMER_INTERVAL = 0.15
 
-# Shared cache instance; recreated when the workspace or folder changes.
+# Shared cache instance; recreated when the resolved workspace cache path changes.
 _CACHE = None
 _CACHE_ROOT = ""
 
@@ -80,21 +80,8 @@ def _scene_texconv_path():
         return ""
 
 
-def _cache_folder_override():
-    """Return the user-configured cache folder, or an empty string."""
-    try:
-        value = str(bpy.context.scene.mimi_global_properties.texture_format_cache_folder or "")
-    except Exception:
-        # Older property groups and background mode have no such field yet.
-        value = ""
-    return bpy.path.abspath(value) if value else ""
-
-
 def cache_root():
-    """Return the folder holding this workspace's converted textures."""
-    override = _cache_folder_override()
-    if override:
-        return override
+    """Resolve the add-on-managed conversion cache for the active workspace."""
     try:
         appdata = GlobalConfig.path_appdata_local()
     except Exception:

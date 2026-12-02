@@ -658,7 +658,6 @@ class MIMINode_Result_Output(MIMINodeBase):
         texture_format_widgets.draw_node_progress(format_box)
         format_box.prop(properties, "exact_texture_format", text=tr("Exact Texture Format Conversion"))
         format_box.prop(properties, "exact_texture_resize_filter")
-        format_box.prop(properties, "texture_format_cache_folder")
         format_box.label(
             text=tr("Texture conversion cache: {size}").format(
                 size=texture_format_widgets.format_size(texture_format.cache_size()),

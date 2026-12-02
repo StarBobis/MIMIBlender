@@ -265,13 +265,6 @@ class MIMIGlobalProperties(bpy.types.PropertyGroup):
         default='FANT',
     ) # type: ignore
 
-    texture_format_cache_folder: bpy.props.StringProperty(
-        name=tr("Texture Conversion Cache Folder"),
-        description=tr("Converted replacement textures are stored in this folder; leave empty to use the default location"),
-        default="",
-        subtype='DIR_PATH',
-    ) # type: ignore
-
     @classmethod
     def open_mod_folder_after_generate_mod(cls):
         return cls._instance().open_mod_folder_after_generate_mod

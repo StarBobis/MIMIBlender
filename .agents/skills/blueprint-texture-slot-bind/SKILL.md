@@ -191,6 +191,12 @@ converts every pending replacement itself. Two independent guarantees make that 
   `prepare_replacement_job` for every registered row, so a Photoshop re-save is a cache miss and
   is converted during the export itself even if the modal phase were skipped.
 
+`texture_format_service.cache_root()` resolves `%LOCALAPPDATA%/MIMIBlenderTextureCache/<workspace>`
+automatically. The output node exposes cache usage and clearing, and legacy scene folder values are
+ignored. In Blender tests that clear the cache, redirect `GlobalConfig.path_appdata_local` to a
+fixture under `tmp/`. To test the export write boundary, patch `cache_root()` to return a path
+inside the fixture's source directory.
+
 `Refresh Blueprint` (`mimi.refresh_blueprint`, node editor context menu) is therefore a pure
 metadata pass: it rebuilds the Submesh list, re-resolves the object nodes and calls
 `blueprint/texture_node_refresh.py` to re-read every texture node (nested groups included). It
