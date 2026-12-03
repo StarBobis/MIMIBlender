@@ -78,9 +78,23 @@ class ExportUtils:
         ShapeKeyUtils.reset_all_shapekey_values(resolved_obj)
 
         mesh = ObjUtils.get_mesh_evaluate_from_obj(obj=resolved_obj)
+        # ZZMI computes tangents in ZZMITangentUtils on pre-triangulation faces,
+        # so skip Blender's active-UV calc_tangents unless BINORMAL is requested.
+        needs_blender_tangents = True
+        if LogicName.is_zzmi_family(GlobalConfig.logic_name):
+            needs_binormal = any(
+                name.startswith("BINORMAL")
+                for name in d3d11_game_type.OrderedFullElementList
+            )
+            needs_blender_tangents = needs_binormal and bool(mesh.uv_layers)
+
         # APMI has both Position-only meshes and a UV-less tangent stream.
         # The latter reads its original point attribute during vertex packing.
-        if len(mesh.polygons) > 0 and (GlobalConfig.logic_name != LogicName.APMI or mesh.uv_layers):
+        if (
+            len(mesh.polygons) > 0
+            and needs_blender_tangents
+            and (GlobalConfig.logic_name != LogicName.APMI or mesh.uv_layers)
+        ):
             try:
                 mesh.calc_tangents()
             except RuntimeError:
@@ -267,7 +281,15 @@ class ExportUtils:
                 shapekey.value = 1.0
 
                 mesh_eval = ObjUtils.get_mesh_evaluate_from_obj(obj=obj)
-                mesh_eval.calc_tangents()
+                needs_blender_tangents = True
+                if LogicName.is_zzmi_family(GlobalConfig.logic_name):
+                    needs_binormal = any(
+                        name.startswith("BINORMAL")
+                        for name in d3d11_game_type.OrderedFullElementList
+                    )
+                    needs_blender_tangents = needs_binormal and bool(mesh_eval.uv_layers)
+                if needs_blender_tangents and len(mesh_eval.polygons) > 0:
+                    mesh_eval.calc_tangents()
 
                 shape_key_buffer_dict[shapekey_name] = ExportUtils.build_shape_key_buffer_result(
                     name=shapekey_name,
@@ -354,6 +376,7 @@ class ExportUtils:
                     mesh_loops=mesh.loops,
                     mesh_loops_length=len(mesh.loops),
                     d3d11_element=d3d11_element,
+                    mesh=mesh,
                 )
                 data = all_tangents[loop_indices]
 

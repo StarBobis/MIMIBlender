@@ -1657,4 +1657,8 @@ TRANSLATIONS_ZH_TW = {
     "Select at least one reference part.": "請至少選中一個參考部件。",
     "Fewer than two reference parts need a maximum distance.": "參考部件少於兩個時，需要把最大距離設為大於 0。",
     "Select the target model and click it last.": "選中目標模型，並最後點擊它。",
+    "Generate ZZMI TEXCOORD1": "生成 ZZMI TEXCOORD1",
+    "Generate TEXCOORD1.xy smooth outline normals using the ZZZ MikkTSpace tangent frame and deduplicated vertex-normal averaging": "使用絕區零 MikkTSpace 切線空間與去重頂點法線均值演算法生成 TEXCOORD1.xy 描邊平滑法線",
+    "Please select at least one mesh object": "請至少選擇一個網格物件",
+    "Generated ZZMI TEXCOORD1 for {count} mesh object(s)": "已為 {count} 個網格物件生成 ZZMI TEXCOORD1",
 }

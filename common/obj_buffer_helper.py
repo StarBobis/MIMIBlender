@@ -11,6 +11,7 @@ from ..utils.yysls_blend import has_extended_blend, pack_extended_blend
 from ..utils.timer_utils import TimerUtils
 from ..utils.tbn_codec import TBNCodec
 from ..utils.mmt_error_utils import MMTErrorUtils
+from ..utils.zzmi_tangent_utils import ZZMITangentUtils
 from .d3d11_semantics import D3D11Semantic, D3D11Format
 from .global_config import LogicName
 from .global_config import GlobalConfig
@@ -312,37 +313,54 @@ class ObjBufferHelper:
             return result
 
     @staticmethod
-    def _parse_tangent(mesh_loops, mesh_loops_length, d3d11_element):
-        result = numpy.empty(mesh_loops_length * 4, dtype=numpy.float32)
-
-        # Batch-fetch tangent and bitangent sign data with foreach_get
-        tangents = numpy.empty(mesh_loops_length * 3, dtype=numpy.float32)
-        mesh_loops.foreach_get("tangent", tangents)
-
-        # Place the components into the output array
-        result[0::4] = tangents[0::3]  # x component
-        result[1::4] = tangents[1::3]  # y component
-        result[2::4] = tangents[2::3]  # z component
-
-        if GlobalConfig.logic_name == LogicName.YYSLS:
-            # YYSLS: TANGENT.w is fixed to 1
-            tangent_w = numpy.ones(mesh_loops_length, dtype=numpy.float32)
-            result[3::4] = tangent_w
-        elif GlobalConfig.logic_name == LogicName.WWMI or GlobalConfig.logic_name == LogicName.NTEMI:
-            # In the Unreal engine this must be set to a fixed 1
-            tangent_w = numpy.ones(mesh_loops_length, dtype=numpy.float32)
-            result[3::4] = tangent_w
+    def _parse_tangent(mesh_loops, mesh_loops_length, d3d11_element, mesh=None):
+        if LogicName.is_zzmi_family(GlobalConfig.logic_name) and mesh is not None:
+            # ZZMI and ZZMIDX12 compute MikkTSpace tangents on pre-triangulation
+            # faces using explicit UV0 rather than Blender active-UV loop tangents.
+            result = ZZMITangentUtils.compute_tangents_for_mesh(mesh)
+            if d3d11_element.Format == D3D11Format.R32G32B32_FLOAT:
+                return result[:, :3].copy()
         else:
-            # print("Other games flip TANGENT's W component")
-            # By default, flip BITANGENT's W; most Unity games need this
-            bitangent_signs = numpy.empty(mesh_loops_length, dtype=numpy.float32)
-            mesh_loops.foreach_get("bitangent_sign", bitangent_signs)
-            # XXX Multiply the bitangent sign by -1
-            # The flip here (flip means *= -1) is required for correct rendering in Unity games: TANGENT's W must be flipped
-            bitangent_signs *= -1
-            result[3::4] = bitangent_signs  # w component (bitangent sign)
-        # Reshape output_tangents into a 2-D array of shape (mesh_loops_length, 4)
-        result = result.reshape(-1, 4)
+            result = numpy.empty(mesh_loops_length * 4, dtype=numpy.float32)
+
+            # Batch-fetch tangent and bitangent sign data with foreach_get
+            tangents = numpy.empty(mesh_loops_length * 3, dtype=numpy.float32)
+            mesh_loops.foreach_get("tangent", tangents)
+
+            # Place the components into the output array
+            result[0::4] = tangents[0::3]  # x component
+            result[1::4] = tangents[1::3]  # y component
+            result[2::4] = tangents[2::3]  # z component
+
+            if GlobalConfig.logic_name == LogicName.YYSLS:
+                # YYSLS: TANGENT.w is fixed to 1
+                tangent_w = numpy.ones(mesh_loops_length, dtype=numpy.float32)
+                result[3::4] = tangent_w
+            elif GlobalConfig.logic_name == LogicName.WWMI or GlobalConfig.logic_name == LogicName.NTEMI:
+                # In the Unreal engine this must be set to a fixed 1
+                tangent_w = numpy.ones(mesh_loops_length, dtype=numpy.float32)
+                result[3::4] = tangent_w
+            else:
+                # print("Other games flip TANGENT's W component")
+                # By default, flip BITANGENT's W; most Unity games need this
+                bitangent_signs = numpy.empty(mesh_loops_length, dtype=numpy.float32)
+                mesh_loops.foreach_get("bitangent_sign", bitangent_signs)
+                # XXX Multiply the bitangent sign by -1
+                # The flip here (flip means *= -1) is required for correct rendering in Unity games: TANGENT's W must be flipped
+                bitangent_signs *= -1
+                result[3::4] = bitangent_signs  # w component (bitangent sign)
+            # Reshape output_tangents into a 2-D array of shape (mesh_loops_length, 4)
+            result = result.reshape(-1, 4)
+
+            # IdentityV format
+            if d3d11_element.Format == D3D11Format.R32G32B32_FLOAT:
+                result3 = numpy.empty(mesh_loops_length * 3, dtype=numpy.float32)
+
+                result3[0::3] = tangents[0::3]  # x component
+                result3[1::3] = tangents[1::3]  # y component
+                result3[2::3] = tangents[2::3]  # z component
+
+                return result3.reshape(-1, 3)
 
         if d3d11_element.Format == 'R16G16B16A16_FLOAT':
             result = result.astype(numpy.float16)
@@ -353,21 +371,11 @@ class ObjBufferHelper:
 
         elif d3d11_element.Format == D3D11Format.R8G8B8A8_UNORM:
             result = FormatUtils.convert_4x_float32_to_r8g8b8a8_unorm(result)
-        
-        # IdentityV format
-        elif d3d11_element.Format == D3D11Format.R32G32B32_FLOAT:
-            result = numpy.empty(mesh_loops_length * 3, dtype=numpy.float32)
 
-            result[0::3] = tangents[0::3]  # x component
-            result[1::3] = tangents[1::3]  # y component
-            result[2::3] = tangents[2::3]  # z component
-
-            result = result.reshape(-1, 3)
-        
         # YYSLS format
         elif d3d11_element.Format == D3D11Format.R16G16B16A16_SNORM:
             result = FormatUtils.convert_4x_float32_to_r16g16b16a16_snorm(result)
-        
+
         return result
 
     @staticmethod
@@ -720,11 +728,11 @@ class ObjBufferHelper:
                     if data is None and GlobalConfig.logic_name == LogicName.APMI and not mesh.uv_layers:
                         MMTErrorUtils.raise_fatal("APMI tangent export needs the imported tangent attribute or a UV map.")
                     if data is None:
-                        data = ObjBufferHelper._parse_tangent(mesh_loops, mesh_loops_length, d3d11_element)
+                        data = ObjBufferHelper._parse_tangent(mesh_loops, mesh_loops_length, d3d11_element, mesh=mesh)
                 else:
                     # Legacy path for every other game preset: always parse the
                     # tangent from Blender loop data, exactly as before.
-                    data = ObjBufferHelper._parse_tangent(mesh_loops, mesh_loops_length, d3d11_element)
+                    data = ObjBufferHelper._parse_tangent(mesh_loops, mesh_loops_length, d3d11_element, mesh=mesh)
 
             elif d3d11_element_name.startswith('BINORMAL'):
                 if has_encoded_data and (GlobalConfig.logic_name == LogicName.EFMI):

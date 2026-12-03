@@ -12,6 +12,7 @@ from ..utils.shapekey_utils import ShapeKeyUtils
 from ..utils.algorithm_utils import AlgorithmUtils
 from ..utils.mesh_mirror_utils import MeshMirrorUtils
 from ..utils.skeleton_helper import SkeletonHelper
+from ..utils.zzmi_tangent_utils import ZZMITangentUtils
 from ..i18n.i18n import I18nOperator, tr, translatable
 
 def keep_one_triangle_in_mesh_object(obj):
@@ -451,6 +452,59 @@ class SmoothNormalSaveToUV(I18nOperator):
 
     def execute(self, context):
         AlgorithmUtils.smooth_normal_save_to_uv()
+        return {'FINISHED'}
+
+
+class GenerateZZMITexcoord1Operator(I18nOperator):
+    """Generate TEXCOORD1.xy smooth outline normals using the ZZZ algorithm."""
+
+    bl_idname = "mimi.generate_zzmi_texcoord1"
+    bl_options = {'REGISTER', 'UNDO'}
+    bl_label = "Generate ZZMI TEXCOORD1"
+    bl_description = "Generate TEXCOORD1.xy smooth outline normals using the ZZZ MikkTSpace tangent frame and deduplicated vertex-normal averaging"
+
+    def execute(self, context):
+        # Collect selected mesh objects, falling back to the active mesh if needed.
+        mesh_objects = [
+            obj for obj in getattr(context, "selected_objects", ())
+            if obj is not None and obj.type == 'MESH'
+        ]
+        active_obj = getattr(context, "active_object", None)
+        if not mesh_objects and active_obj is not None and active_obj.type == 'MESH':
+            mesh_objects = [active_obj]
+
+        if not mesh_objects:
+            self.report({'WARNING'}, tr("Please select at least one mesh object"))
+            return {'CANCELLED'}
+
+        # Writing UV layers requires Object Mode when called from Edit Mode.
+        previous_mode = getattr(active_obj, "mode", 'OBJECT') if active_obj else 'OBJECT'
+        switched_mode = False
+        if previous_mode != 'OBJECT':
+            try:
+                bpy.ops.object.mode_set(mode='OBJECT')
+                switched_mode = True
+            except RuntimeError:
+                pass
+
+        updated_count = 0
+        try:
+            for obj in mesh_objects:
+                if ZZMITangentUtils.generate_texcoord1_for_object(obj):
+                    updated_count += 1
+        finally:
+            if switched_mode and active_obj is not None:
+                try:
+                    bpy.ops.object.mode_set(mode=previous_mode)
+                except RuntimeError:
+                    pass
+
+        self.report(
+            {'INFO'},
+            tr("Generated ZZMI TEXCOORD1 for {count} mesh object(s)").format(
+                count=updated_count
+            ),
+        )
         return {'FINISHED'}
     
 
@@ -1002,6 +1056,7 @@ class MIMIPanelModelProcess(bpy.types.Panel):
 
         layout.operator(WWMI_ApplyModifierForObjectWithShapeKeysOperator.bl_idname, text=tr(WWMI_ApplyModifierForObjectWithShapeKeysOperator.bl_label))
         layout.operator(SmoothNormalSaveToUV.bl_idname, text=tr(SmoothNormalSaveToUV.bl_label))
+        layout.operator(GenerateZZMITexcoord1Operator.bl_idname, text=tr(GenerateZZMITexcoord1Operator.bl_label))
         layout.operator(RenameAmatureFromGame.bl_idname, text=tr(RenameAmatureFromGame.bl_label))
         layout.operator(ApplySkeletonSidecarOperator.bl_idname, text=tr(ApplySkeletonSidecarOperator.bl_label))
         layout.separator()
@@ -1065,6 +1120,7 @@ class MIMICatterRightClickMenu(bpy.types.Menu):
 
         layout.operator(WWMI_ApplyModifierForObjectWithShapeKeysOperator.bl_idname, text=tr(WWMI_ApplyModifierForObjectWithShapeKeysOperator.bl_label))
         layout.operator(SmoothNormalSaveToUV.bl_idname, text=tr(SmoothNormalSaveToUV.bl_label))
+        layout.operator(GenerateZZMITexcoord1Operator.bl_idname, text=tr(GenerateZZMITexcoord1Operator.bl_label))
         
         layout.operator(RenameAmatureFromGame.bl_idname, text=tr(RenameAmatureFromGame.bl_label))
         layout.separator()
@@ -1094,6 +1150,7 @@ def register():
     bpy.utils.register_class(RecalculateCOLORWithVectorNormalizedNormal)
     bpy.utils.register_class(WWMI_ApplyModifierForObjectWithShapeKeysOperator)
     bpy.utils.register_class(SmoothNormalSaveToUV)
+    bpy.utils.register_class(GenerateZZMITexcoord1Operator)
     bpy.utils.register_class(RenameAmatureFromGame)
     bpy.utils.register_class(ApplySkeletonSidecarOperator)
     bpy.utils.register_class(ModelSplitByLoosePart)
@@ -1142,6 +1199,7 @@ def unregister():
     bpy.utils.unregister_class(ModelSplitByLoosePart)
     bpy.utils.unregister_class(RenameAmatureFromGame)
     bpy.utils.unregister_class(ApplySkeletonSidecarOperator)
+    bpy.utils.unregister_class(GenerateZZMITexcoord1Operator)
     bpy.utils.unregister_class(SmoothNormalSaveToUV)
     bpy.utils.unregister_class(WWMI_ApplyModifierForObjectWithShapeKeysOperator)
     bpy.utils.unregister_class(RecalculateCOLORWithVectorNormalizedNormal)

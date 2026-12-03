@@ -7,6 +7,7 @@ from ..utils.obj_utils import ObjUtils
 from ..utils.shapekey_utils import ShapeKeyUtils
 from ..utils.collection_utils import CollectionUtils
 from ..utils.json_utils import JsonUtils
+from ..utils.zzmi_tangent_utils import ZZMITangentUtils
 from ..common.global_config import LogicName
 from ..common.global_config import GlobalConfig
 from ..common.d3d11_gametype import D3D11GameType
@@ -148,6 +149,7 @@ class SubMeshModel:
             validate_outline_layout(self.d3d11_game_type.get_total_structured_dtype(), GlobalConfig.logic_name, self.outline_options)
         
         index_offset = 0
+        next_zzmi_quad_id = 1
         submesh_temp_obj_list = []
         temp_collection_list = []
         for owner, draw_call_model in enumerate(self.drawcall_model_list, start=1):
@@ -180,6 +182,14 @@ class SubMeshModel:
                 print("SubMeshModel: restored the workflow mirror for " + temp_obj.name)
 
             self._apply_export_rotation_for_logic(temp_obj)
+
+            # Tag quad faces before triangulation so ZZMI MikkTSpace tangents
+            # can reconstruct exact pre-triangulation quads after joining.
+            if LogicName.is_zzmi_family(GlobalConfig.logic_name):
+                next_zzmi_quad_id = ZZMITangentUtils.tag_quad_faces_before_triangulation(
+                    temp_obj.data,
+                    start_quad_id=next_zzmi_quad_id,
+                )
 
             # Triangulate the obj
             ObjUtils.triangulate_object(bpy.context, temp_obj)
