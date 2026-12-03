@@ -87,16 +87,11 @@ class MIMIPanelBasicInformation(bpy.types.Panel):
             obj = context.selected_objects[0]
 
             # Read the custom properties
-            gametypename = obj.get("3DMigoto:GameTypeName", "")
             recalculate_tangent = obj.get("3DMigoto:RecalculateTANGENT", False)
-            recalculate_color = obj.get("3DMigoto:RecalculateCOLOR", False)
-
-            row = layout.row(align=True)
-            row.label(text=tr("Data Type: ") + gametypename)
-            row.operator("mimi.fix_drawib_datatype", text="", icon='TOOL_SETTINGS', emboss=False)
-            row.operator("mimi.fix_submesh_datatype", text="", icon='TOOL_SETTINGS', emboss=False)
             layout.label(text=tr("Recalculate TANGENT: ") + str(recalculate_tangent))
-            layout.label(text=tr("Recalculate COLOR: ") + str(recalculate_color))
+            if GlobalConfig.logic_name == LogicName.HIMI:
+                recalculate_color = obj.get("3DMigoto:RecalculateCOLOR", False)
+                layout.label(text=tr("Recalculate COLOR: ") + str(recalculate_color))
 
         # Manually import an MMT model
         layout.operator(MMTImportRaw.bl_idname, text=tr(MMTImportRaw.bl_label), icon='IMPORT')

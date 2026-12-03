@@ -4,6 +4,7 @@ import numpy
 
 from bpy.props import BoolProperty, CollectionProperty, EnumProperty, StringProperty
 
+from ..common.global_config import GlobalConfig, LogicName
 from ..utils.obj_utils import ObjUtils
 from ..utils.collection_utils import CollectionUtils
 from ..utils.vertexgroup_utils import VertexGroupUtils
@@ -545,6 +546,12 @@ class RecalculateCOLORWithVectorNormalizedNormal(I18nOperator):
     bl_label = "Recalculate COLOR with Arithmetic-Average Normalization"
     bl_description = "Approximate outline-repair algorithm that can reach 99% outline similarity; suited only to the new characters of HI3 2.0" 
 
+    @classmethod
+    def poll(cls, context):
+        # The context menu and F3 can run before the workspace panel has drawn.
+        GlobalConfig.read_from_main_json()
+        return GlobalConfig.logic_name == LogicName.HIMI
+
     def execute(self, context):
         for obj in bpy.context.selected_objects:
             if obj.type == "MESH":
@@ -1000,7 +1007,8 @@ class MIMIPanelModelProcess(bpy.types.Panel):
         layout.separator()
         
         layout.operator(RecalculateTANGENTWithVectorNormalizedNormal.bl_idname, text=tr(RecalculateTANGENTWithVectorNormalizedNormal.bl_label))
-        layout.operator(RecalculateCOLORWithVectorNormalizedNormal.bl_idname, text=tr(RecalculateCOLORWithVectorNormalizedNormal.bl_label))
+        if RecalculateCOLORWithVectorNormalizedNormal.poll(context):
+            layout.operator(RecalculateCOLORWithVectorNormalizedNormal.bl_idname, text=tr(RecalculateCOLORWithVectorNormalizedNormal.bl_label))
         layout.separator()
         
         layout.operator(ModelSplitByLoosePart.bl_idname, text=tr(ModelSplitByLoosePart.bl_label))
@@ -1061,7 +1069,8 @@ class MIMICatterRightClickMenu(bpy.types.Menu):
         layout.operator(RenameAmatureFromGame.bl_idname, text=tr(RenameAmatureFromGame.bl_label))
         layout.separator()
         layout.operator(RecalculateTANGENTWithVectorNormalizedNormal.bl_idname, text=tr(RecalculateTANGENTWithVectorNormalizedNormal.bl_label))
-        layout.operator(RecalculateCOLORWithVectorNormalizedNormal.bl_idname, text=tr(RecalculateCOLORWithVectorNormalizedNormal.bl_label))
+        if RecalculateCOLORWithVectorNormalizedNormal.poll(context):
+            layout.operator(RecalculateCOLORWithVectorNormalizedNormal.bl_idname, text=tr(RecalculateCOLORWithVectorNormalizedNormal.bl_label))
         
 
 

@@ -14,7 +14,7 @@ replace the current scene, reload assets, or execute caller-provided source.
 # - Only the named new/changed path methods are replaced on that class.
 # - Existing host-selected configuration field values are not reset.
 # - MMTWorkSpace identity is retained for legacy caller imports as well.
-# - UI operators stay registered; their two module-level import functions refresh.
+# - UI operators stay registered; the workspace import function refreshes.
 # - Source definitions are compiled in their normal dependency namespace.
 # - Automation modules reload in dependency order.
 # - Job records survive through the shared driver namespace.
@@ -72,7 +72,7 @@ def reload_visible_automation():
     path = ROOT / "ui" / "ui_func_import_mmt.py"
     parsed = ast.parse(path.read_text(encoding="utf-8"))
     definitions = [node for node in parsed.body if isinstance(node, ast.FunctionDef)
-                   and node.name in {"ImprotFromWorkSpaceFull", "ImprotFromWorkSpaceSelected"}]
+                   and node.name == "ImprotFromWorkSpaceFull"]
     exec(compile(ast.Module(body=definitions, type_ignores=[]), str(path), "exec"), ui.__dict__)
     for relative, module_name in (("common/texture_format_service.py", ".common.texture_format_service"),
                                   ("ui/ui_func_export.py", ".ui.ui_func_export"),

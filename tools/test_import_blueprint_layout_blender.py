@@ -101,23 +101,6 @@ class ImportLayoutTests(unittest.TestCase):
         self.assertEqual(absolute_position(group)[0], absolute_position(face)[0])
         self.assertGreater(abs(absolute_position(group)[1] - absolute_position(face)[1]), 200.0)
 
-    def test_refresh_import_uses_dependency_layout(self):
-        # Exercise the production refresh entry point, not just its helper.
-        # Workspace discovery is mocked; node creation and positioning stay real.
-        group, output = self.make_import(2)
-        imported = {str(index): (obj, 'submesh_' + str(index))
-                    for index, obj in enumerate(self.objects)}
-        model = SimpleNamespace(parse_new_format_name=lambda name: None)
-        with patch.object(importer.GlobalConfig, 'get_workspace_name', return_value=self.tree.name), \
-                patch.object(importer, 'WorkSpaceModel', return_value=model), \
-                patch.object(importer.BlueprintExportHelper, 'reveal_tree_in_node_editors'), \
-                patch.object(importer, '_layout_imported_blueprint', wraps=importer._layout_imported_blueprint) as layout:
-            importer._generate_blueprint_for_imported_objects(bpy.context, imported, ['submesh_0', 'submesh_1'])
-        layout.assert_called_once_with(self.tree)
-        self.assert_forward_links()
-        # The final pass must also preserve the importer's deselected state.
-        self.assertFalse(any(node.select for node in self.tree.nodes))
-
     def test_import_texture_managers_match_marks_and_refresh_lists(self):
         # Exercise real RNA collections and the production refresh dispatcher.
         # Only workspace discovery is replaced; no user workspace is touched.

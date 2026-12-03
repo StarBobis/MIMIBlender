@@ -131,8 +131,6 @@
     "ssmt.switch_remove_socket": "mimi.switch_remove_socket",
     "ssmt.ungroup": "mimi.ungroup",
     "ssmt.view_group_objects": "mimi.view_group_objects",
-    "ssmt4.fix_drawib_datatype": "mimi.fix_drawib_datatype",
-    "ssmt4.fix_submesh_datatype": "mimi.fix_submesh_datatype",
     "ssmt4.import_all_from_workspace": "mimi.import_all_from_workspace",
     "ssmt4.import_raw": "mimi.import_raw",
     "ssmt4.refresh_workspace_list": "mimi.refresh_workspace_list",
