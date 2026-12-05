@@ -135,6 +135,56 @@ def category_dtype(d3d11_game_type, category):
     return numpy.dtype([entry for entry in total.descr if entry[0] in names])
 
 
+class _FakeLayout:
+    """A layout double that validates every property and operator it is given.
+
+    Blender cannot draw a node in a background run, so this stands in for the
+    real ``UILayout``.  It fails on a property or an operator that does not
+    exist, which is the mistake a panel would otherwise hide until a user
+    opens it, and it records what was drawn so a test can tell the collapsed
+    view from the expanded one.
+    """
+
+    def __init__(self):
+        self.calls = []
+
+    def row(self, *args, **kwargs):
+        return self
+
+    def column(self, *args, **kwargs):
+        return self
+
+    def box(self, *args, **kwargs):
+        return self
+
+    def label(self, *args, **kwargs):
+        self.calls.append(('label', str(kwargs.get('text', ''))))
+        return self
+
+    def prop(self, data, name, *args, **kwargs):
+        # Reading the property is what proves the panel names something real.
+        getattr(data, name)
+        self.calls.append(('prop', name))
+        return self
+
+    def prop_search(self, data, name, search_data, search_name, *args, **kwargs):
+        getattr(data, name)
+        getattr(search_data, search_name)
+        self.calls.append(('prop_search', name))
+        return self
+
+    def operator(self, bl_idname, *args, **kwargs):
+        # bpy.ops raises on an operator that was never registered.
+        module, _, function = bl_idname.partition('.')
+        getattr(getattr(bpy.ops, module), function)
+        self.calls.append(('operator', bl_idname))
+        return SimpleNamespace()
+
+    def template_list(self, *args, **kwargs):
+        self.calls.append(('template_list', ''))
+        return self
+
+
 class PolicyNodeTests(unittest.TestCase):
     """The socketless node, its rows and the collector that finds it.
 
@@ -158,7 +208,13 @@ class PolicyNodeTests(unittest.TestCase):
         self.assertTrue(self.node.enabled)
         self.assertTrue(self.node.measure_on_export)
         self.assertAlmostEqual(self.node.auto_min_share, policy.DEFAULT_AUTO_MIN_SHARE)
+        # The advanced panel starts closed, so the node only shows the hair /
+        # body choice until the user asks for the rest.
+        self.assertFalse(self.node.show_advanced)
         row = self.node.rows.add()
+        # A new row follows the part preset and starts on body.
+        self.assertEqual(row.part, policy.PART_BODY)
+        self.assertFalse(row.manual_policy)
         # Every advertised policy, weld key and w mode must be assignable, or a
         # saved blueprint would fail to load its own rows back.
         for value in policy.ROW_POLICIES:
@@ -170,6 +226,82 @@ class PolicyNodeTests(unittest.TestCase):
         for value in tangent_weld.W_MODES:
             row.w_mode = value
             self.assertEqual(row.w_mode, value)
+        for value in policy.PARTS:
+            row.part = value
+            self.assertEqual(row.part, value)
+
+    def test_the_part_decides_the_rule_until_the_user_pins_one(self):
+        # The simple view is one choice per Submesh: hair or body.  Body
+        # measures and rebuilds, hair keeps the imported channel.
+        base = dict(mode='LEGACY')
+        row = self.node.rows.add()
+        row.submesh_name = 'LOD0.12345678-0'
+        body = policy.resolve_options(base, 'LOD0.12345678-0', '', ['Hair_LOD0'], [self.node])
+        self.assertEqual(body['policy'], tangent_weld.POLICY_AUTO)
+        row.part = policy.PART_HAIR
+        hair = policy.resolve_options(base, 'LOD0.12345678-0', '', ['Hair_LOD0'], [self.node])
+        self.assertEqual(hair['policy'], tangent_weld.POLICY_HAIR)
+        # The part never leaks into the report label, which stays what the
+        # object names say.
+        self.assertEqual(hair['report_sink']['class'], policy.CLASS_HAIR)
+        # A pinned rule wins as soon as the advanced panel is in charge, and
+        # INHERIT still means "leave this Submesh on the blueprint path".
+        row.manual_policy = True
+        row.policy = 'equal'
+        pinned = policy.resolve_options(base, 'LOD0.12345678-0', '', [], [self.node])
+        self.assertEqual(pinned['policy'], 'equal')
+        row.policy = policy.POLICY_INHERIT
+        self.assertNotIn('policy', policy.resolve_options(
+            base, 'LOD0.12345678-0', '', [], [self.node]))
+
+    def test_fill_rows_prefills_the_part_from_the_submesh_name(self):
+        # Filling is how a normal user gets the list, so the part has to be
+        # prefilled from the name instead of starting every row on body.
+        from MIMIBlender.blueprint.blueprint_export_helper import BlueprintExportHelper
+
+        names = ['LOD0.12345678-0.Hair', 'LOD0.12345678-1.Body']
+        with patch.object(BlueprintExportHelper, 'get_tree_submesh_names', return_value=names):
+            bpy.ops.mimi.gimi_tangent_fill_rows(
+                tree_name=self.tree.name, node_name=self.node.name)
+        self.assertEqual([row.submesh_name for row in self.node.rows], names)
+        self.assertEqual(self.node.rows[0].part, policy.PART_HAIR)
+        self.assertEqual(self.node.rows[1].part, policy.PART_BODY)
+        # Filling twice never duplicates a row or resets a choice.
+        self.node.rows[1].part = policy.PART_HAIR
+        with patch.object(BlueprintExportHelper, 'get_tree_submesh_names', return_value=names):
+            bpy.ops.mimi.gimi_tangent_fill_rows(
+                tree_name=self.tree.name, node_name=self.node.name)
+        self.assertEqual(len(self.node.rows), 2)
+        self.assertEqual(self.node.rows[1].part, policy.PART_HAIR)
+
+    def test_the_node_draws_both_views_without_a_missing_property(self):
+        # The panel is the part of this node a user actually sees, and a
+        # background run never draws it, so both views are drawn against a
+        # layout that fails on a property or operator that does not exist.
+        from MIMIBlender.blueprint.blueprint_node_gimi_tangent import MIMI_UL_GIMITangentRows
+
+        row = self.node.rows.add()
+        row.submesh_name = 'LOD0.12345678-0'
+        layout = _FakeLayout()
+        # A list row is drawn by the UIList, not by the node itself.
+        MIMI_UL_GIMITangentRows.draw_item(
+            SimpleNamespace(layout_type='DEFAULT'), bpy.context, layout,
+            self.node, row, 0, self.node, 'rows')
+        self.assertIn(('prop', 'part'), layout.calls)
+        # The collapsed node shows the choice and never reaches the rule.
+        self.node.draw_buttons(bpy.context, layout)
+        drawn = [name for kind, name in layout.calls if kind == 'prop']
+        self.assertNotIn('auto_min_share', drawn)
+        self.assertNotIn('policy', drawn)
+        # Opening the advanced panel draws the rule of the selected row.
+        self.node.show_advanced = True
+        row.manual_policy = True
+        layout = _FakeLayout()
+        self.node.draw_buttons(bpy.context, layout)
+        drawn = [name for kind, name in layout.calls if kind == 'prop']
+        for name in ('auto_min_share', 'measure_on_export', 'manual_policy',
+                     'policy', 'weld', 'w_mode'):
+            self.assertIn(name, drawn)
 
     def test_collector_reaches_a_group_and_skips_muted_nodes(self):
         # A muted or disabled node behaves like every other muted node.
@@ -211,6 +343,9 @@ class PolicyNodeTests(unittest.TestCase):
         base = dict(mode='LEGACY', precision=8)
         row = self.node.rows.add()
         row.submesh_name = 'LOD0.12345678-0'
+        # The advanced panel owns this row, so every field it shows has to
+        # reach the option dict the export reads.
+        row.manual_policy = True
         row.policy = tangent_weld.POLICY_AUTO
         row.weld = 'ROUNDED'
         row.precision = 5
@@ -239,6 +374,7 @@ class PolicyNodeTests(unittest.TestCase):
         # Measure button is the only path that scores a Submesh with no row.
         row = self.node.rows.add()
         row.submesh_name = 'LOD0.12345678-0'
+        row.manual_policy = True
         row.policy = policy.POLICY_INHERIT
         base = dict(mode='MODERN')
         # INHERIT leaves the Submesh on the blueprint-level path untouched.
@@ -289,7 +425,9 @@ class PolicyNodeTests(unittest.TestCase):
             [self.node], dict(report, submesh='LOD0.12345678-9'),
             create_missing=True, prefer_node=self.node)
         self.assertEqual(len(self.node.rows), 2)
-        self.assertEqual(created.policy, tangent_weld.POLICY_AUTO)
+        # A created row follows the part preset, and the report said hair.
+        self.assertEqual(created.part, policy.PART_HAIR)
+        self.assertFalse(created.manual_policy)
 
     def test_a_row_without_a_reference_is_told_apart_from_a_failed_measurement(self):
         # Both rows end up "not established", but only one of them is a
@@ -339,6 +477,7 @@ class PolicyNodeTests(unittest.TestCase):
         row = self.node.rows[0]
         row.submesh_name = 'LOD0.12345678-0'
         # A pinned rule the data supports is replaced by the measured one.
+        row.manual_policy = True
         row.policy = 'area'
         row.weld = 'ROUNDED'
         row.measured = True
@@ -348,17 +487,31 @@ class PolicyNodeTests(unittest.TestCase):
         # A pinned rule nothing reproduces falls back to keeping the bytes.
         pinned = self.node.rows.add()
         pinned.submesh_name = 'LOD0.12345678-1'
+        pinned.manual_policy = True
         pinned.policy = 'equal'
         pinned.measured = True
         pinned.established = False
+        # A hair row on the preset keeps its channel although a rule reproduces
+        # it; applying the recommendation is the user asking for the rebuild,
+        # so the row has to switch to the pinned rule as well.
+        hair = self.node.rows.add()
+        hair.submesh_name = 'LOD0.12345678-3'
+        hair.part = policy.PART_HAIR
+        hair.measured = True
+        hair.established = True
+        hair.recommended_policy = 'equal'
+        hair.recommended_weld = 'BITWISE'
         bpy.ops.mimi.gimi_tangent_apply_recommendations(
             tree_name=self.tree.name, node_name=self.node.name)
         self.assertEqual(row.policy, 'angle')
         self.assertEqual(row.weld, 'BITWISE')
         self.assertEqual(pinned.policy, tangent_weld.POLICY_KEEP)
+        self.assertTrue(hair.manual_policy)
+        self.assertEqual(hair.policy, 'equal')
         # An unmeasured row is left exactly as the user set it.
         untouched = self.node.rows.add()
         untouched.submesh_name = 'LOD0.12345678-2'
+        untouched.manual_policy = True
         untouched.policy = 'area'
         bpy.ops.mimi.gimi_tangent_apply_recommendations(
             tree_name=self.tree.name, node_name=self.node.name)
@@ -513,6 +666,36 @@ class ExactRebuildTests(unittest.TestCase):
         expected = tangent_weld.welded_directions(POSITIONS, TRIANGLES, weights='angle')
         numpy.testing.assert_allclose(result['TANGENT'][USED, :3], expected[USED], atol=1e-6)
 
+    def test_the_hair_preset_keeps_the_imported_channel(self):
+        # Hair is the part whose shipped channel the welded families reproduce
+        # least, so the preset keeps the imported bytes even when a rule would
+        # reproduce them; the measurement still runs so the row can say so.
+        vb = fan_buffer(stored=generated_channel('equal'))
+        original = vb.tobytes()
+        sink = {}
+        result = rebuild_outline_exact(
+            vb, TRIANGLES.reshape(-1), 'GIMI',
+            dict(policy=tangent_weld.POLICY_HAIR, reference=True, report_sink=sink))
+        self.assertEqual(sink['policy_used'], tangent_weld.POLICY_KEEP)
+        self.assertFalse(sink['written'])
+        # The measurement ran, so the node can tell the user a rule exists.
+        self.assertTrue(sink['established'])
+        self.assertEqual(sink['best']['exact'], 1.0)
+        self.assertEqual(result.tobytes(), original)
+
+    def test_the_hair_preset_writes_the_default_family_without_a_reference(self):
+        # Without an imported channel there is nothing to keep, so the hair
+        # preset falls back to the default family instead of writing nothing.
+        sink = {}
+        result = rebuild_outline_exact(
+            fan_buffer(), TRIANGLES.reshape(-1), 'GIMI',
+            dict(policy=tangent_weld.POLICY_HAIR, reference=False, report_sink=sink))
+        self.assertEqual(sink['policy_used'], tangent_weld.WEIGHTS[0])
+        self.assertIsNone(sink['best'])
+        self.assertFalse(sink['established'])
+        expected = tangent_weld.welded_directions(POSITIONS, TRIANGLES, weights='angle')
+        numpy.testing.assert_allclose(result['TANGENT'][USED, :3], expected[USED], atol=1e-6)
+
     def test_auto_can_pick_the_stored_normal_family(self):
         # A channel welded from the stored NORMAL is one of the measured
         # populations, so AUTO has to be able to select it.
@@ -655,6 +838,11 @@ class ExactRebuildTests(unittest.TestCase):
         self.assertEqual(
             exact_options_for_shape_key(dict(policy=tangent_weld.POLICY_AUTO))['policy'],
             tangent_weld.WEIGHTS[0])
+        # A hair row that kept the imported channel keeps it on the morph too.
+        hair_base = dict(policy=tangent_weld.POLICY_HAIR,
+                         report_sink={'policy_used': tangent_weld.POLICY_KEEP})
+        self.assertEqual(exact_options_for_shape_key(hair_base)['policy'],
+                         tangent_weld.POLICY_KEEP)
 
     def test_layout_validation_rejects_what_the_weld_cannot_read(self):
         # Validation runs before any temporary copy exists, so a layout the
@@ -664,10 +852,12 @@ class ExactRebuildTests(unittest.TestCase):
         wide = numpy.dtype([('POSITION', 'f8', 3), ('NORMAL', 'f4', 3), ('TANGENT', 'f4', 4)])
         with self.assertRaises(ValueError):
             validate_exact_layout(wide, 'GIMI', dict(policy='angle'))
-        # AUTO and the stored-normal family both read NORMAL.
+        # AUTO, the hair preset and the stored-normal family all read NORMAL.
         no_normal = numpy.dtype([('POSITION', 'f4', 3), ('TANGENT', 'f4', 4)])
         with self.assertRaises(ValueError):
             validate_exact_layout(no_normal, 'GIMI', dict(policy=tangent_weld.POLICY_AUTO))
+        with self.assertRaises(ValueError):
+            validate_exact_layout(no_normal, 'GIMI', dict(policy=tangent_weld.POLICY_HAIR))
         # An explicit geometric family does not need NORMAL at all.
         self.assertEqual(validate_exact_layout(no_normal, 'GIMI', dict(policy='equal')), 'TANGENT')
 

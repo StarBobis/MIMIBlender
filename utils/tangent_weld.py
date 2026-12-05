@@ -45,6 +45,11 @@ The weight mode is a property of the individual mesh.  It is not per character
 and not per body part: the same container can hold a hair mesh generated with
 ``equal`` weights, a hair mesh generated from the stored normals, and body
 meshes that neither family reproduces.  Measure, do not assume.
+
+``POLICY_HAIR`` is the one policy that is picked by the part of the model
+instead of by a measurement.  It keeps whatever the mesh imported and only
+falls back to the default family when there is nothing to keep, so choosing
+"hair" never replaces shipped hair data with an approximation.
 """
 
 import numpy
@@ -68,7 +73,17 @@ W_MODES = ("GAME_MINUS_ONE", "KEEP_SOURCE", "LEGACY_FLIP")
 POLICY_KEEP = "KEEP"
 POLICY_AUTO = "AUTO"
 POLICY_STORED_NORMAL = "STORED_NORMAL"
-EXACT_POLICIES = (POLICY_KEEP, POLICY_AUTO, POLICY_STORED_NORMAL) + WEIGHTS
+# The hair preset of the simple node view.  It keeps the shipped channel
+# whenever the mesh still carries one, because the measured hair channels are
+# authored and carry contributions from faces that are not shipped, so the
+# welded families reproduce them far less often than they reproduce a body
+# channel.  A mesh with no imported channel at all still gets the default
+# family, because writing nothing would leave the channel as it came in.
+POLICY_HAIR = "HAIR"
+# The policies a user may pin by hand on a row.  The hair preset is not in this
+# list: it is what the hair choice of the simple view resolves to.
+MANUAL_POLICIES = (POLICY_KEEP, POLICY_AUTO, POLICY_STORED_NORMAL) + WEIGHTS
+EXACT_POLICIES = (POLICY_KEEP, POLICY_AUTO, POLICY_HAIR, POLICY_STORED_NORMAL) + WEIGHTS
 
 
 def is_exact_policy(policy) -> bool:

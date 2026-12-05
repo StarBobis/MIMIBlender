@@ -7,8 +7,13 @@ same character can carry a hair Submesh generated with equal weights, a hair
 Submesh generated from the stored normals, and body Submeshes that no weight
 family reproduces.  A single blueprint-level switch cannot express that.
 
-The hair / body label of a row is a hint for the user, never an input to the
-algorithm.  The measurement decides, and the node shows what it decided.
+The default view is one choice per Submesh - hair or body - because that is
+all an ordinary export needs.  Everything else, including a rule pinned by
+hand, sits behind the advanced panel and stays collapsed until it is opened.
+
+The measurement decides what the data supports and the node shows what it
+decided; the part a user picks decides which of the two safe behaviours the
+Submesh follows.
 
 Every string that reaches the UI goes through ``tr()`` so the node follows the
 selected language; the measurement dump stored on a row is numbers and policy
@@ -50,6 +55,20 @@ def _policy_items(self, context):
     ]
 
 
+def _part_items(self, context):
+    # A dynamic items callback keeps the dropdown in the active language.
+    # Dynamic items only allow integer defaults, so the first entry is the
+    # intended default: a new row starts on body.
+    # Callback based enum lists persist an integer index; keep the item order
+    # stable or old rows would silently change their meaning.
+    return [
+        (policy.PART_BODY, tr("Body"),
+         tr("Rebuild the channel when a verified rule reproduces the imported one")),
+        (policy.PART_HAIR, tr("Hair"),
+         tr("Keep the imported channel; hair channels are rarely reproduced")),
+    ]
+
+
 def _weld_items(self, context):
     # Callback based enum lists persist an integer index; keep the item order
     # stable or old rows would silently change their meaning.
@@ -85,20 +104,21 @@ def _class_label(submesh_class):
     return tr("Other")
 
 
-def _class_icon(submesh_class):
-    if submesh_class == policy.CLASS_HAIR:
-        return 'OUTLINER_OB_CURVES'
-    if submesh_class == policy.CLASS_BODY:
-        return 'OUTLINER_OB_ARMATURE'
-    if submesh_class == policy.CLASS_MIXED:
-        return 'GROUP_VERTEX'
-    return 'MESH_DATA'
+def _part_icon(part):
+    # The icon of the simple view follows the part the user picked, not the
+    # name the game happened to give the object.
+    return 'OUTLINER_OB_CURVES' if part == policy.PART_HAIR else 'OUTLINER_OB_ARMATURE'
 
 
 class MIMIGIMITangentRow(bpy.types.PropertyGroup):
     """One Submesh and the TANGENT rule it exports with."""
 
     submesh_name: bpy.props.StringProperty(name=tr("Submesh"), default="") # type: ignore
+    # The one control the simple view needs: which part of the model this is.
+    part: bpy.props.EnumProperty(name=tr("Part"), items=_part_items) # type: ignore
+    # The advanced panel hands the rule back to the user when this is on.
+    manual_policy: bpy.props.BoolProperty(
+        name=tr("Choose The Rule By Hand"), default=False) # type: ignore
     policy: bpy.props.EnumProperty(name=tr("Policy"), items=_policy_items) # type: ignore
     weld: bpy.props.EnumProperty(name=tr("Weld Key"), items=_weld_items) # type: ignore
     precision: bpy.props.IntProperty(name=tr("Weld Precision"), default=8, min=1, max=10) # type: ignore
@@ -125,13 +145,19 @@ class MIMI_UL_GIMITangentRows(bpy.types.UIList):
     def draw_item(self, context, layout, data, item, icon, active_data, active_propname):
         if self.layout_type in {'DEFAULT', 'COMPACT'}:
             row = layout.row(align=True)
-            # The class icon is the "which part of the model is this" hint.
-            row.label(text=_class_label(item.submesh_class), icon=_class_icon(item.submesh_class))
+            # The icon follows the part the user picked, which is the control
+            # an ordinary export actually needs.
+            row.label(text="", icon=_part_icon(item.part))
             row.prop(item, "submesh_name", text="", emboss=False)
-            row.prop(item, "policy", text="")
+            # A row that pins a rule by hand shows that rule instead of the
+            # part, so the list never claims something the row does not do.
+            if item.manual_policy:
+                row.prop(item, "policy", text="")
+            else:
+                row.prop(item, "part", text="")
         elif self.layout_type == 'GRID':
             layout.alignment = 'CENTER'
-            layout.label(text="", icon=_class_icon(item.submesh_class))
+            layout.label(text="", icon=_part_icon(item.part))
 
 
 def _find_policy_node(tree_name, node_name, context):
@@ -219,9 +245,9 @@ class MIMI_OT_GIMITangentFillRows(I18nOperator):
                 continue
             row = node.rows.add()
             row.submesh_name = submesh_name
-            # Measuring is the safe starting point: it writes nothing until a
-            # rule is established, and it fills the hint of every row.
-            row.policy = tangent_weld.POLICY_AUTO
+            # The part is prefilled from the name and stays a choice the user
+            # can change; nothing else has to be set before a first export.
+            row.part = policy.part_for_names([submesh_name])
             added += 1
         node.row_index = max(0, len(node.rows) - 1)
         self.report({'INFO'}, tr("Added {count} Submesh row(s)").format(count=added))
@@ -271,14 +297,23 @@ class MIMI_OT_GIMITangentApplyRecommendations(I18nOperator):
                 continue
             if row.established:
                 # A rule reproduces this channel: follow it, weld key included.
-                if row.policy != row.recommended_policy or row.weld != row.recommended_weld:
+                # A row that was following the hair preset has to switch to the
+                # pinned rule as well, or the recommendation would edit a
+                # setting the export does not read.
+                pinned = row.manual_policy and (row.policy != row.recommended_policy
+                                                or row.weld != row.recommended_weld)
+                hair_preset = not row.manual_policy and row.part == policy.PART_HAIR
+                if pinned or hair_preset:
+                    row.manual_policy = True
                     row.policy = row.recommended_policy
                     row.weld = row.recommended_weld
                     changed += 1
-            elif row.policy not in (policy.POLICY_INHERIT, tangent_weld.POLICY_AUTO,
-                                    tangent_weld.POLICY_KEEP):
+            elif row.manual_policy and row.policy not in (
+                    policy.POLICY_INHERIT, tangent_weld.POLICY_AUTO,
+                    tangent_weld.POLICY_KEEP):
                 # Nothing reproduces this channel, so a pinned rebuild would
-                # replace data the measurement does not support.
+                # replace data the measurement does not support.  A row on the
+                # body preset already keeps the bytes and needs no change.
                 row.policy = tangent_weld.POLICY_KEEP
                 changed += 1
         self.report({'INFO'}, tr("Applied {count} recommendation(s)").format(count=changed))
@@ -366,7 +401,7 @@ class MIMINode_GIMI_Tangent_Policy(MIMINodeBase):
     measure_on_export: bpy.props.BoolProperty(
         name=tr("Measure On Every Export"), default=True,
         description=tr("Score the rules against the imported channel during export")) # type: ignore
-    show_details: bpy.props.BoolProperty(name=tr("Show Row Details"), default=False) # type: ignore
+    show_advanced: bpy.props.BoolProperty(name=tr("Advanced Settings"), default=False) # type: ignore
     # One row per Submesh; a Submesh without a row keeps the blueprint setting.
     rows: bpy.props.CollectionProperty(type=MIMIGIMITangentRow) # type: ignore
     row_index: bpy.props.IntProperty(default=0, min=0) # type: ignore
@@ -392,38 +427,10 @@ class MIMINode_GIMI_Tangent_Policy(MIMINodeBase):
         column = layout.column()
         column.enabled = self.enabled
 
-        settings = column.box()
-        settings.prop(self, "auto_min_share")
-        settings.prop(self, "measure_on_export")
-        # A row owns TANGENT completely, so the blueprint-level outline switch
-        # and the recalculate-TANGENT flag no longer apply to that Submesh.
-        settings.label(text=tr("A listed Submesh ignores the Generate Mod outline setting"),
-                       icon='INFO')
-
-        # Every button carries the tree and node it was drawn on, so it acts on
-        # this node even when the editor shows another blueprint.
-        actions = column.row(align=True)
-        fill = actions.operator(MIMI_OT_GIMITangentFillRows.bl_idname,
-                                text=tr("Fill Rows From Submesh List"), icon='ADD')
-        fill.tree_name = self.id_data.name if self.id_data else ""
-        fill.node_name = self.name
-        measure = actions.operator(MIMI_OT_GIMITangentMeasure.bl_idname,
-                                   text=tr("Measure Now"), icon='VIEWZOOM')
-        measure.tree_name = self.id_data.name if self.id_data else ""
-        measure.node_name = self.name
-
-        actions = column.row(align=True)
-        apply_op = actions.operator(MIMI_OT_GIMITangentApplyRecommendations.bl_idname,
-                                    text=tr("Apply Recommendations"), icon='CHECKMARK')
-        apply_op.tree_name = self.id_data.name if self.id_data else ""
-        apply_op.node_name = self.name
-        clear = actions.operator(MIMI_OT_GIMITangentClearRows.bl_idname,
-                                 text=tr("Clear Rows"), icon='TRASH')
-        clear.tree_name = self.id_data.name if self.id_data else ""
-        clear.node_name = self.name
-
+        # The simple view is the whole node for a normal export: one row per
+        # Submesh and one choice per row.
         box = column.box()
-        box.label(text=tr("Submesh Policies"))
+        box.label(text=tr("Pick Hair or Body for every Submesh"), icon='INFO')
         row = box.row()
         row.template_list(MIMI_UL_GIMITangentRows.bl_idname, "", self, "rows", self, "row_index", rows=4)
         side = row.column(align=True)
@@ -434,9 +441,21 @@ class MIMINode_GIMI_Tangent_Policy(MIMINodeBase):
         remove.tree_name = self.id_data.name if self.id_data else ""
         remove.node_name = self.name
 
+        # Every button carries the tree and node it was drawn on, so it acts on
+        # this node even when the editor shows another blueprint.
+        actions = box.row(align=True)
+        fill = actions.operator(MIMI_OT_GIMITangentFillRows.bl_idname,
+                                text=tr("Fill Rows From Submesh List"), icon='ADD')
+        fill.tree_name = self.id_data.name if self.id_data else ""
+        fill.node_name = self.name
+        measure = actions.operator(MIMI_OT_GIMITangentMeasure.bl_idname,
+                                   text=tr("Measure Now"), icon='VIEWZOOM')
+        measure.tree_name = self.id_data.name if self.id_data else ""
+        measure.node_name = self.name
+
         # The detail block only exists while a row is selected.
-        if 0 <= self.row_index < len(self.rows):
-            entry = self.rows[self.row_index]
+        entry = self.rows[self.row_index] if 0 <= self.row_index < len(self.rows) else None
+        if entry is not None:
             detail = box.column()
             # The Submesh dropdown only exists inside a real blueprint tree.
             tree = self.id_data if getattr(self.id_data, "bl_idname", "") == 'MIMIBlueprintTreeType' else None
@@ -451,15 +470,46 @@ class MIMINode_GIMI_Tangent_Policy(MIMINodeBase):
                     detail.label(text=tr("This Submesh is not in the current Submesh list"), icon='ERROR')
             else:
                 detail.prop(entry, "submesh_name", text=tr("Submesh"))
-            detail.prop(entry, "policy")
-            detail.prop(entry, "weld")
-            # Precision only means something for the rounding weld key.
-            if entry.weld == 'ROUNDED':
-                detail.prop(entry, "precision")
-            detail.prop(entry, "w_mode")
             self._draw_row_hint(detail, entry)
         else:
-            box.label(text=tr("Add a row to set the policy of one Submesh"), icon='INFO')
+            box.label(text=tr("Add a row to pick Hair or Body for one Submesh"), icon='INFO')
+
+        # Everything the simple view hides lives behind this toggle.
+        header = column.row(align=True)
+        header.prop(self, "show_advanced", text=tr("Advanced Settings"),
+                    icon='TRIA_DOWN' if self.show_advanced else 'TRIA_RIGHT', toggle=True)
+        if not self.show_advanced:
+            return
+
+        settings = column.box()
+        settings.prop(self, "auto_min_share")
+        settings.prop(self, "measure_on_export")
+        # A row owns TANGENT completely, so the blueprint-level outline switch
+        # and the recalculate-TANGENT flag no longer apply to that Submesh.
+        settings.label(text=tr("A listed Submesh ignores the Generate Mod outline setting"),
+                       icon='INFO')
+
+        actions = column.row(align=True)
+        apply_op = actions.operator(MIMI_OT_GIMITangentApplyRecommendations.bl_idname,
+                                    text=tr("Apply Recommendations"), icon='CHECKMARK')
+        apply_op.tree_name = self.id_data.name if self.id_data else ""
+        apply_op.node_name = self.name
+        clear = actions.operator(MIMI_OT_GIMITangentClearRows.bl_idname,
+                                 text=tr("Clear Rows"), icon='TRASH')
+        clear.tree_name = self.id_data.name if self.id_data else ""
+        clear.node_name = self.name
+
+        # The rule itself only appears once the user asks for it by hand.
+        if entry is not None:
+            manual = column.box()
+            manual.prop(entry, "manual_policy")
+            if entry.manual_policy:
+                manual.prop(entry, "policy")
+                manual.prop(entry, "weld")
+                # Precision only means something for the rounding weld key.
+                if entry.weld == 'ROUNDED':
+                    manual.prop(entry, "precision")
+                manual.prop(entry, "w_mode")
 
         self._draw_class_summary(column)
 
@@ -488,6 +538,16 @@ class MIMINode_GIMI_Tangent_Policy(MIMINodeBase):
                 text=tr("No rule established: the best family only reaches {exact}").format(
                     exact="%.4f" % entry.recommended_exact),
                 icon='ERROR')
+        if not entry.manual_policy:
+            # The simple view keeps an imported hair channel on purpose, so say
+            # when a rule would have reproduced it: that is the moment a user
+            # may want to open the advanced panel.
+            if entry.part == policy.PART_HAIR and entry.established:
+                hint.label(
+                    text=tr("The hair preset keeps the imported channel; {policy} would rebuild it").format(
+                        policy=entry.recommended_policy),
+                    icon='INFO')
+            return
         # A pinned family that the data does not support is worth a warning.
         if entry.policy in (policy.POLICY_INHERIT, tangent_weld.POLICY_AUTO):
             return

@@ -139,7 +139,8 @@ def validate_exact_layout(dtype, preset, options):
     element_dtype = position_dtype.base
     if element_dtype.kind != 'f' or element_dtype.itemsize != 4:
         raise ValueError(tr('The verified weld requires 32-bit float positions'))
-    if options.get('policy') in (tangent_weld.POLICY_AUTO, tangent_weld.POLICY_STORED_NORMAL):
+    if options.get('policy') in (tangent_weld.POLICY_AUTO, tangent_weld.POLICY_HAIR,
+                                 tangent_weld.POLICY_STORED_NORMAL):
         normal_field = dtype.fields.get('NORMAL')
         if normal_field is None or not normal_field[0].shape or normal_field[0].shape[0] < 3:
             raise ValueError(tr('The stored-normal TANGENT rebuild needs a NORMAL field'))
@@ -159,7 +160,8 @@ def rebuild_outline_exact(vertices, indices, preset, options):
     ``policy``
         one of ``tangent_weld.EXACT_POLICIES``.  ``KEEP`` writes nothing,
         ``AUTO`` measures the stored channel and picks the family that
-        reproduces it.
+        reproduces it, and ``HAIR`` keeps the imported channel whenever the
+        mesh still carries one.
     ``weld`` / ``precision``
         the weld key; ``BITWISE`` is the verified one.
     ``w_mode``
@@ -223,7 +225,10 @@ def rebuild_outline_exact(vertices, indices, preset, options):
     candidates = []
     best = None
     if reference and options.get('measure', True):
-        measure_keys = tangent_weld.WELD_KEYS if policy == tangent_weld.POLICY_AUTO else (weld,)
+        # AUTO and the hair preset both score every family, because both need
+        # the measurement to tell the user what the data supports.
+        scored = policy in (tangent_weld.POLICY_AUTO, tangent_weld.POLICY_HAIR)
+        measure_keys = tangent_weld.WELD_KEYS if scored else (weld,)
         candidates, best = tangent_weld.measure(
             positions, triangles, stored, stored_normals=normals, weld_keys=measure_keys,
             precision=precision,
@@ -245,6 +250,14 @@ def rebuild_outline_exact(vertices, indices, preset, options):
             # kept instead of being replaced by a rule the data does not
             # support.  The report says so and the user can pin a family.
             chosen_policy = tangent_weld.POLICY_KEEP
+    elif policy == tangent_weld.POLICY_HAIR:
+        # The hair preset never rebuilds a channel the mesh still carries: the
+        # measured hair channels are authored and take contributions from faces
+        # that are not shipped, so a rebuild would replace shipped data with an
+        # approximation.  The measurement still runs, so the row can say which
+        # rule would have reproduced it.  Without an imported channel there is
+        # nothing to keep, and the default family is written instead.
+        chosen_policy = tangent_weld.POLICY_KEEP if reference else tangent_weld.WEIGHTS[0]
     # The weights follow the policy that was actually chosen, which AUTO may
     # have changed; a bare family name is its own weight mode.
     chosen_weights = chosen_policy
@@ -300,7 +313,9 @@ def exact_options_for_shape_key(options):
 
     resolved = dict(options or {})
     base_report = options.get('report_sink') if isinstance(options, dict) else None
-    if resolved.get('policy') == tangent_weld.POLICY_AUTO:
+    # AUTO and the hair preset both decide from data the morph does not have,
+    # so both follow whatever the base buffer ended up with.
+    if resolved.get('policy') in (tangent_weld.POLICY_AUTO, tangent_weld.POLICY_HAIR):
         used = (base_report or {}).get('policy_used')
         resolved['policy'] = used or tangent_weld.WEIGHTS[0]
     resolved['report_sink'] = {}

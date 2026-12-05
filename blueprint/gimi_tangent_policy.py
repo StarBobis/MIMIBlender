@@ -4,11 +4,18 @@ The node that owns these rows is socketless: the object traversal of a
 blueprint never reaches it, so this module collects it separately, exactly the
 way the interaction deformation and the WWMI mod info nodes are collected.
 
-Nothing here decides an algorithm from a name.  The measured rule is that the
-weight mode belongs to the individual mesh, not to the character and not to the
-body part, so a row only says which verified rule a Submesh uses.  The hair /
-body classification exists to *tell the user* what was measured for which part
-of the model, never to pick the algorithm.
+A row is normally one choice: is this Submesh hair or body.  The part decides
+which verified rule the Submesh exports with, because the measured hair
+channels are authored and take contributions from faces that are not shipped,
+so a rebuild would replace shipped data with an approximation.  Everything
+else - the weld key, the precision, the fourth component and a rule pinned by
+hand - lives behind the advanced panel of the node and never has to be touched
+for an ordinary export.
+
+The name tokens below only *prefill* that choice and label the report.  The
+measured rule is that the weight mode belongs to the individual mesh, not to
+the character and not to the body part, so a name never selects a weight
+family; the measurement does, and the row shows what it decided.
 
 This module never imports ``bpy``; the node module owns the UI.
 """
@@ -22,9 +29,16 @@ NODE_ID = "MIMINode_GIMI_Tangent_Policy"
 # Row policy that keeps the blueprint-level behaviour of the Generate Mod node.
 POLICY_INHERIT = "INHERIT"
 
-# Every policy a row may request.  INHERIT is the only one that is not a
+# Every policy a row may pin by hand.  INHERIT is the only one that is not a
 # rebuild: it leaves the Submesh on the blueprint-level path untouched.
-ROW_POLICIES = (POLICY_INHERIT,) + tangent_weld.EXACT_POLICIES
+ROW_POLICIES = (POLICY_INHERIT,) + tangent_weld.MANUAL_POLICIES
+
+# The two parts the simple view of the node offers per Submesh.  BODY is first
+# because a callback based enum list only allows an integer default, so the
+# first entry is what a new row starts with.
+PART_BODY = "BODY"
+PART_HAIR = "HAIR"
+PARTS = (PART_BODY, PART_HAIR)
 
 # Default share of positions a candidate must reproduce within 1e-5 chord
 # before AUTO is willing to call the rule established for that Submesh.
@@ -107,6 +121,27 @@ def classify_objects(object_names):
     return CLASS_MIXED if classes else CLASS_OTHER
 
 
+def part_for_names(object_names):
+    """Return the part a new row starts with for these object names.
+
+    Only a name that reads as hair starts a row on hair; everything else,
+    including a Submesh that holds both kinds, starts on body.  The user can
+    change it, and the measurement never overwrites the choice.
+    """
+    return PART_HAIR if classify_objects(object_names) == CLASS_HAIR else PART_BODY
+
+
+def part_policy(part):
+    """Return the verified policy one part of the simple view stands for.
+
+    BODY measures the imported channel and rebuilds it with the family that
+    reproduces it.  HAIR keeps the imported channel, because the measured hair
+    channels are authored and take contributions from faces that are not
+    shipped.
+    """
+    return tangent_weld.POLICY_HAIR if part == PART_HAIR else tangent_weld.POLICY_AUTO
+
+
 def find_row(nodes, submesh_name, display_str=""):
     """Return ``(node, row, duplicate_count)`` for one Submesh.
 
@@ -146,11 +181,17 @@ def resolve_options(base_options, submesh_name, display_str, object_names, nodes
     node, row, duplicates = find_row(nodes, submesh_name, display_str)
     if row is None:
         return options
-    policy = getattr(row, "policy", POLICY_INHERIT)
-    if policy == POLICY_INHERIT:
-        return options
+    if getattr(row, "manual_policy", False):
+        # The advanced panel is in charge of this row, so the pinned rule wins
+        # and INHERIT still means "leave this Submesh on the blueprint path".
+        policy = getattr(row, "policy", POLICY_INHERIT)
+        if policy == POLICY_INHERIT:
+            return options
+        options["policy"] = policy
+    else:
+        # The simple view: the part the user picked decides the rule.
+        options["policy"] = part_policy(getattr(row, "part", PART_BODY))
 
-    options["policy"] = policy
     options["weld"] = getattr(row, "weld", "BITWISE")
     options["precision"] = int(getattr(row, "precision", 8))
     options["w_mode"] = getattr(row, "w_mode", "GAME_MINUS_ONE")
@@ -228,7 +269,10 @@ def write_report(nodes, report, create_missing=False, prefer_node=None):
             return None
         row = node.rows.add()
         row.submesh_name = report["submesh"]
-        row.policy = tangent_weld.POLICY_AUTO
+        # A row the Measure button had to create starts on the part its object
+        # names read as, or on the class the report already carries when it has
+        # no names; the user can still change it afterwards.
+        row.part = part_for_names(report.get("objects") or [report.get("class", "")])
     row.submesh_class = report.get("class", CLASS_OTHER)
     row.measured = True
     row.established = bool(report.get("established"))
