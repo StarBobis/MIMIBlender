@@ -276,10 +276,11 @@ class ExportUtils:
             # field stays zero-filled.  The base rows of the same exported
             # vertices carry the UVs the game really uses for them, and a
             # UV-reading TANGENT rule has to see those on a morph instead of a
-            # degenerate set that leaves it with no direction at all.
-            base_rows = None
-            if base_element_vertex_ndarray is not None:
-                base_rows = base_element_vertex_ndarray[indices_map]
+            # degenerate set that leaves it with no direction at all.  The base
+            # buffer has one row per loop, so it can only be indexed by loop
+            # ids: the CPU pre-skinning path has none (its indices_map is vertex
+            # ids, and a mesh with loose vertices has fewer loops than vertices),
+            # so the lookup is done where it is consumed instead of up here.
 
             for shapekey in shape_keys:
                 shapekey_name = shapekey.name
@@ -330,10 +331,11 @@ class ExportUtils:
                     # A morph has no channel of its own, so it follows the rule
                     # the base buffer ended up with.
                     morph_options = game_options_for_shape_key(options, GlobalConfig.logic_name)
-                    if base_rows is not None:
-                        # Row-aligned with the morph buffer by construction:
-                        # both are built from the same exported vertex order.
-                        morph_options['uv_source'] = base_rows
+                    if base_element_vertex_ndarray is not None:
+                        # Row-aligned with the morph buffer by construction: the
+                        # game presets always take the unified path, so both are
+                        # built from the same exported vertex order.
+                        morph_options['uv_source'] = base_element_vertex_ndarray[indices_map]
                     result.element_vertex_ndarray = rebuild_outline_for_options(
                         result.element_vertex_ndarray, outline_indices, GlobalConfig.logic_name, morph_options)
                 elif ((options.get('mode') == 'MODERN' or exact) and outline_indices is not None

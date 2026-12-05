@@ -14,7 +14,8 @@ of the character and not of the game version:
 * a **borrowed slot**: a smooth outline normal welded by position, stored where
   a tangent would be.  It is *not* a tangent - it is parallel to the shading
   normal instead of orthogonal to it - and no rule measured so far reproduces
-  it (the best candidate reaches 12.6 % of the vertices).
+  it (the best candidate reaches 13.09 % of the vertices as a mean over the
+  1,051 measured meshes, 11.97 % pooled over their 3,823,311 vertices).
 
 So nothing here may assume a family: :func:`classify_slot` reads the stored
 channel and :func:`measure` scores every rule against it.  A Submesh whose slot
@@ -65,9 +66,10 @@ FAMILY_LEGACY = "LEGACY"
 REAL_TANGENT_FAMILIES = (FAMILY_PART2, FAMILY_LEGACY)
 
 # Approximations for the borrowed slot.  Neither reproduces the shipped channel
-# (12.6 % and 3.6 % of the vertices to better than 0.01 degrees on the measured
-# cohort), so they are never picked by AUTO; they exist for a Submesh whose
-# geometry was edited and whose outline normal has to be rebuilt anyway.
+# (13.09 % and 3.57 % of the vertices to better than 0.01 degrees, as a mean over
+# the 1,051 measured meshes), so AUTO establishes one of them on only 54 of those
+# meshes; they exist for a Submesh whose geometry was edited and whose outline
+# normal has to be rebuilt anyway.
 #   SMOOTH_STORED - average of the *distinct* NORMAL values of a position group
 #   SMOOTH_FACE   - angle weighted weld of the unit face normals of the group
 FAMILY_SMOOTH_STORED = "SMOOTH_STORED"
@@ -257,8 +259,11 @@ def smooth_stored(pos, nrm):
     The argument is the mesh's NORMAL channel and not the TANGENT slot: a
     borrowed slot is parallel to the shading normal, so averaging the shading
     normals of a position group is the closest approximation that needs no
-    geometry.  It is the best candidate measured for the borrowed slot (12.6 %
-    of the vertices to better than 0.01 degrees, median 2.78 degrees).  It
+    geometry.  It is the best candidate measured for the borrowed slot (13.09 %
+    of the vertices to better than 0.01 degrees, as a mean over the 1,051
+    measured meshes; the analysis probe's own build of the same rule reaches
+    11.97 % pooled over their 3,823,311 vertices, and the two builds were never
+    compared bit for bit).  It
     writes the stored fourth component convention of the outline slot, which is
     ``-1``.
     """

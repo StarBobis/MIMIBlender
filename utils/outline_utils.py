@@ -451,7 +451,11 @@ def rebuild_tangent_game(vertices, indices, preset, options):
         ``vertices``.  A shape-key morph carries only the Position-category
         streams, so its own UV field is zero-filled; the caller hands over the
         base rows of the same vertices, which are the UVs the game really uses
-        for them.
+        for them.  It is a morph-only option: a morph has no channel of its own,
+        so the caller passes it together with ``reference=False`` and
+        ``measure=False``.  Handing it to a call that also scores candidates
+        would score them on UVs the reference channel was not built from, so a
+        rule could be credited for a match it did not derive.
     """
     from ..i18n.i18n import tr
     from . import himi_tangent, srmi_tangent, tangent_weld
