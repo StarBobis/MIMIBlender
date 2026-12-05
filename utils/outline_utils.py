@@ -118,3 +118,204 @@ def rebuild_outline(vertices, indices, preset, options):
         projected[angle < float(options.get('gate', 10))] = 0
         field[used, :2] = projected[used].astype(field.dtype)
     return vb
+
+
+def validate_exact_layout(dtype, preset, options):
+    """Validate the fields the verified TANGENT rebuild reads and writes.
+
+    The shared validator only guarantees POSITION and the target field.  The
+    verified weld is stricter: it keys on float32 bit patterns, and both the
+    stored-normal family and the AUTO measurement read NORMAL.
+    """
+    from ..i18n.i18n import tr
+    from . import tangent_weld
+
+    target = validate_outline_layout(dtype, preset, options)
+    if target != 'TANGENT':
+        raise ValueError(tr('The verified rebuild only writes the TANGENT field'))
+    position_dtype = dtype.fields['POSITION'][0]
+    # A field with a component count is a subarray dtype, so its own itemsize
+    # is the whole row; the element type is the base of that subarray.
+    element_dtype = position_dtype.base
+    if element_dtype.kind != 'f' or element_dtype.itemsize != 4:
+        raise ValueError(tr('The verified weld requires 32-bit float positions'))
+    if options.get('policy') in (tangent_weld.POLICY_AUTO, tangent_weld.POLICY_STORED_NORMAL):
+        normal_field = dtype.fields.get('NORMAL')
+        if normal_field is None or not normal_field[0].shape or normal_field[0].shape[0] < 3:
+            raise ValueError(tr('The stored-normal TANGENT rebuild needs a NORMAL field'))
+    return target
+
+
+def rebuild_outline_exact(vertices, indices, preset, options):
+    """Rebuild TANGENT with the verified bitwise weld rules.
+
+    Only the GIMI preset reaches this path.  The shared rounding rebuild above
+    is untouched, so every other preset and every saved blueprint keeps its
+    previous bytes.
+
+    ``options`` carries the per-Submesh policy resolved by
+    ``blueprint/gimi_tangent_policy.resolve_options``:
+
+    ``policy``
+        one of ``tangent_weld.EXACT_POLICIES``.  ``KEEP`` writes nothing,
+        ``AUTO`` measures the stored channel and picks the family that
+        reproduces it.
+    ``weld`` / ``precision``
+        the weld key; ``BITWISE`` is the verified one.
+    ``w_mode``
+        how the fourth component is written; the game stores ``-1.0``.
+    ``reference``
+        True only when the buffer's TANGENT really is the channel the game
+        shipped, which the caller decides from the imported raw attribute.
+    ``measure_only``
+        score every candidate and write nothing, used by the Measure button.
+    ``report_sink``
+        a per-Submesh dict that receives the measurement.
+    """
+    from ..i18n.i18n import tr
+    from . import tangent_weld
+
+    vb = vertices.copy()
+    names = vb.dtype.names or ()
+    target = validate_exact_layout(vb.dtype, preset, options)
+    if not len(vb):
+        return vb
+
+    index = numpy.asarray(indices, dtype=numpy.int64).reshape(-1)
+    if len(index) % 3 or numpy.any(index < 0) or numpy.any(index >= len(vb)):
+        raise ValueError(tr('Outline rebuild requires valid triangle indices'))
+    triangles = index.reshape(-1, 3)
+    used = numpy.unique(index)
+
+    # The weld runs on the positions the export actually writes, so it stays
+    # correct after the game-space rotation and after any edit the user made.
+    positions = numpy.ascontiguousarray(vb['POSITION'][:, :3])
+    field = vb[target]
+    stored = decode_direction(field)
+    normals = decode_direction(vb['NORMAL'])[:, :3] if 'NORMAL' in names else None
+
+    policy = options.get('policy', tangent_weld.WEIGHTS[0])
+    weld = options.get('weld', 'BITWISE')
+    precision = int(options.get('precision', 8))
+    w_mode = options.get('w_mode', 'GAME_MINUS_ONE')
+    min_share = float(options.get('auto_min_share', 0.2))
+    measure_only = bool(options.get('measure_only', False))
+    reference = bool(options.get('reference', False))
+
+    report = options.get('report_sink')
+    if not isinstance(report, dict):
+        report = {}
+    report.update({
+        'policy_requested': policy,
+        'weld': weld,
+        'w_mode': w_mode,
+        'reference': reference,
+        'vertices': int(len(vb)),
+        'triangles': int(len(triangles)),
+        'auto_min_share': min_share,
+        'w_histogram': tangent_weld.stored_w_histogram(stored),
+    })
+
+    # Every candidate is scored the way the destination field can store it, so
+    # the reported shares describe the bytes that will be written.  The weld
+    # precision goes in as well, otherwise a coarse ROUNDED row would be scored
+    # at the default precision and the report would describe other bytes.
+    candidates = []
+    best = None
+    if reference and options.get('measure', True):
+        measure_keys = tangent_weld.WELD_KEYS if policy == tangent_weld.POLICY_AUTO else (weld,)
+        candidates, best = tangent_weld.measure(
+            positions, triangles, stored, stored_normals=normals, weld_keys=measure_keys,
+            precision=precision,
+            quantize=lambda values: decode_direction(encode_direction(values, field.dtype)))
+
+    chosen_policy = policy
+    chosen_weld = weld
+    written = True
+    if policy == tangent_weld.POLICY_AUTO:
+        if best is None:
+            # No usable reference channel: fall back to the default family.
+            chosen_policy = tangent_weld.WEIGHTS[0]
+        elif best['exact'] >= min_share:
+            chosen_policy = best['policy']
+            chosen_weld = best['weld']
+        else:
+            # Nothing reproduces this channel.  It may be a real tangent, or
+            # the geometry may have changed; either way the imported bytes are
+            # kept instead of being replaced by a rule the data does not
+            # support.  The report says so and the user can pin a family.
+            chosen_policy = tangent_weld.POLICY_KEEP
+    # The weights follow the policy that was actually chosen, which AUTO may
+    # have changed; a bare family name is its own weight mode.
+    chosen_weights = chosen_policy
+    if chosen_policy == tangent_weld.POLICY_STORED_NORMAL:
+        chosen_weights = 'equal'
+    elif chosen_policy == tangent_weld.POLICY_KEEP:
+        written = False
+
+    report.update({
+        'policy_used': chosen_policy,
+        'weights': chosen_weights,
+        'weld': chosen_weld,
+        'candidates': candidates,
+        'best': best,
+        'established': bool(best is not None and best['exact'] >= min_share),
+        'written': bool(written and not measure_only),
+    })
+    if measure_only or not written:
+        if candidates:
+            report['positions'] = int(candidates[0]['positions'])
+        return vb
+
+    stats = {}
+    directions = tangent_weld.welded_directions(
+        positions, triangles, weights=chosen_weights, weld=chosen_weld, precision=precision,
+        stored_normals=normals if chosen_policy == tangent_weld.POLICY_STORED_NORMAL else None,
+        stats=stats)
+    report['positions'] = int(stats.get('positions', 0))
+    report['zero_sum_positions'] = int(stats.get('zero_sum_positions', 0))
+    report['positions_without_triangles'] = int(stats.get('positions_without_triangles', 0))
+
+    # Only the vertices the index buffer references are written; a loose point
+    # keeps its imported bytes.
+    field[used, :3] = encode_direction(directions[used], field.dtype)
+    if field.shape[1] >= 4 and w_mode != 'KEEP_SOURCE':
+        if w_mode == 'LEGACY_FLIP':
+            # The historical export convention: negate whatever sign came in.
+            source_w = decode_direction(field[used, 3])
+            field[used, 3] = encode_direction(numpy.where(source_w >= 0, -1, 1), field.dtype)
+        else:
+            # The game stores -1.0 on this channel.
+            field[used, 3] = encode_direction(numpy.full(len(used), -1.0), field.dtype)
+    return vb
+
+
+def exact_options_for_shape_key(options):
+    """Return the option copy a shape-key morph must be rebuilt with.
+
+    A morph has no channel of its own to measure, so AUTO reuses the family the
+    base buffer ended up with, and the morph never overwrites the base report.
+    """
+    from . import tangent_weld
+
+    resolved = dict(options or {})
+    base_report = options.get('report_sink') if isinstance(options, dict) else None
+    if resolved.get('policy') == tangent_weld.POLICY_AUTO:
+        used = (base_report or {}).get('policy_used')
+        resolved['policy'] = used or tangent_weld.WEIGHTS[0]
+    resolved['report_sink'] = {}
+    resolved['reference'] = False
+    resolved['measure'] = False
+    resolved['measure_only'] = False
+    return resolved
+
+
+def rebuild_outline_for_options(vertices, indices, preset, options):
+    """Dispatch one rebuild to the verified GIMI path or to the shared path."""
+    from . import tangent_weld
+
+    # The verified policy was measured on GIMI only, so another preset keeps
+    # the shared rebuild even if a stale blueprint still carries the rows.
+    if preset == 'GIMI' and tangent_weld.is_exact_policy((options or {}).get('policy')):
+        return rebuild_outline_exact(vertices, indices, preset, options)
+    return rebuild_outline(vertices, indices, preset, options)

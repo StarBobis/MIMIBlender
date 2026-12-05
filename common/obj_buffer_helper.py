@@ -1262,10 +1262,43 @@ class ObjBufferHelper:
         return vb
 
     @staticmethod
+    def _has_raw_tangent_reference(obj, game_type):
+        """Return True when this mesh still carries the game's raw TANGENT bytes.
+
+        Only then is the TANGENT already sitting in the export buffer the
+        channel the game shipped, which is the reference the AUTO measurement
+        compares against.  A mesh built in Blender has no such reference, so
+        AUTO must not score candidates against a Blender loop tangent.
+        """
+        try:
+            mesh = obj.data
+            element = game_type.ElementNameD3D11ElementDict.get('TANGENT')
+            if mesh is None or element is None:
+                return False
+            return load_raw_bytes(mesh, RAW_TANGENT_ATTRIBUTE_PREFIX, element.ByteWidth) is not None
+        except Exception:
+            # A test double or a legacy caller without a mesh simply has no
+            # reference; the rebuild then falls back to the default family.
+            return False
+
+    @staticmethod
     def apply_outline_policy(obj, vertices, indices, game_type, dtype, options=None):
         # Unsupported presets continue using the old global/object settings.
         # A selected OFF policy bypasses both legacy reconstruction methods.
         options = options or {}
+        from ..utils import tangent_weld
+        policy = options.get('policy')
+        if policy and GlobalConfig.logic_name == LogicName.GIMI and tangent_weld.is_exact_policy(policy):
+            # The verified per-Submesh policy of the GIMI node.  It is GIMI
+            # only and never falls through to the legacy reconstruction.
+            packed = numpy.frombuffer(b''.join(bytes(vertex) for vertex in vertices), dtype=dtype).copy()
+            from ..utils.outline_utils import rebuild_outline_exact
+            exact_options = dict(options)
+            exact_options['reference'] = ObjBufferHelper._has_raw_tangent_reference(obj, game_type)
+            result = rebuild_outline_exact(packed, indices, GlobalConfig.logic_name, exact_options)
+            # Only TANGENT is owned by this policy; COLOR keeps the legacy
+            # global/object behaviour so enabling it still works on these rows.
+            return ObjBufferHelper.average_normal_color(obj, result, game_type, dtype)
         if GlobalConfig.logic_name in (LogicName.GIMI, LogicName.SRMI, LogicName.HIMI, LogicName.ZZMI):
             mode = options.get('mode', 'LEGACY')
             if mode in ('OFF', 'MODERN'):

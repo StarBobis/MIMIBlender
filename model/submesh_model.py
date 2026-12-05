@@ -144,7 +144,13 @@ class SubMeshModel:
         )
         # Layout failures must occur before any temporary source copies exist.
         # Other presets and legacy policies keep their previous validation path.
-        if self.outline_options.get('mode') == 'MODERN' and GlobalConfig.logic_name in (LogicName.GIMI, LogicName.SRMI, LogicName.HIMI, LogicName.ZZMI):
+        from ..utils import tangent_weld
+        if (tangent_weld.is_exact_policy(self.outline_options.get('policy'))
+                and GlobalConfig.logic_name == LogicName.GIMI):
+            # The verified per-Submesh rebuild validates its own stricter layout.
+            from ..utils.outline_utils import validate_exact_layout
+            validate_exact_layout(self.d3d11_game_type.get_total_structured_dtype(), GlobalConfig.logic_name, self.outline_options)
+        elif self.outline_options.get('mode') == 'MODERN' and GlobalConfig.logic_name in (LogicName.GIMI, LogicName.SRMI, LogicName.HIMI, LogicName.ZZMI):
             from ..utils.outline_utils import validate_outline_layout
             validate_outline_layout(self.d3d11_game_type.get_total_structured_dtype(), GlobalConfig.logic_name, self.outline_options)
         

@@ -1088,6 +1088,9 @@ def draw_node_add_menu(self, context):
     # Metadata is a WWMI runtime capability, not a generic export setting.
     if GlobalConfig.logic_name == LogicName.WWMI:
         layout.operator("node.add_node", text=tr("WWMI Mod Info"), icon='INFO').type = "MIMINode_WWMI_Mod_Info"
+    # The per-Submesh TANGENT policy was measured on GIMI avatar meshes only.
+    if GlobalConfig.logic_name == LogicName.GIMI:
+        layout.operator("node.add_node", text=tr("GIMI TANGENT Policy"), icon='NORMALS_VERTEX').type = "MIMINode_GIMI_Tangent_Policy"
     layout.operator("node.add_node", text=tr("Export Face Mod"), icon='MOD_MASK').type = "MIMINode_Face_Mod_Export"
     layout.operator("node.add_node", text=tr("Switch Key"), icon='GROUP').type = "MIMINode_SwitchKey"
     # Texture assignment and dynamic mod entries live in their own submenus

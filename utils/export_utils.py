@@ -301,12 +301,19 @@ class ExportUtils:
                 # Position-category tangent morphs must use the same policy as
                 # the base. Keep fixed COLOR/UV outline streams out of this path.
                 options = outline_options or {}
-                if (options.get('mode') == 'MODERN' and outline_indices is not None
+                from ..utils import tangent_weld
+                exact = (GlobalConfig.logic_name == LogicName.GIMI
+                         and tangent_weld.is_exact_policy(options.get('policy')))
+                if ((options.get('mode') == 'MODERN' or exact) and outline_indices is not None
                         and (GlobalConfig.logic_name in (LogicName.GIMI, LogicName.SRMI)
                              or GlobalConfig.logic_name == LogicName.HIMI and options.get('himi_target') != 'COLOR')):
-                    from .outline_utils import rebuild_outline
+                    from .outline_utils import exact_options_for_shape_key, rebuild_outline_for_options
                     result = shape_key_buffer_dict[shapekey_name]
-                    result.element_vertex_ndarray = rebuild_outline(result.element_vertex_ndarray, outline_indices, GlobalConfig.logic_name, options)
+                    # A morph has no stored channel of its own, so an AUTO row
+                    # reuses the family the base buffer ended up with.
+                    morph_options = exact_options_for_shape_key(options) if exact else options
+                    result.element_vertex_ndarray = rebuild_outline_for_options(
+                        result.element_vertex_ndarray, outline_indices, GlobalConfig.logic_name, morph_options)
         finally:
             ShapeKeyUtils.reset_all_shapekey_values(obj)
             TimerUtils.End(f"Processing {len(shape_keys)} ShapeKeys for {obj.name}")

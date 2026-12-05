@@ -65,6 +65,9 @@ from .games.naraka import nodes as blueprint_node_naraka
 # The interaction deformation node and its region tool are preset agnostic.
 from .blueprint import blueprint_node_interaction
 from .blueprint import blueprint_interaction_region_tools
+# The per-Submesh TANGENT policy node is GIMI only and socketless, so it
+# registers with the other socketless managers.
+from .blueprint import blueprint_node_gimi_tangent
 # The collector samples the control vertex groups while the export mesh exists.
 from .common.interaction import collector as interaction_collector
 
@@ -184,6 +187,7 @@ def _register_steps():
     # every preset that provides an interaction backend.
     yield blueprint_node_interaction.register
     yield blueprint_interaction_region_tools.register
+    yield blueprint_node_gimi_tangent.register
     # The collector samples the control vertex groups while the temporary
     # export mesh still exists, so it has to be active during the export.
     yield interaction_collector.register
@@ -244,6 +248,9 @@ def unregister():
         blueprint_node_group.unregister,
         blueprint_node_menu.unregister,
         ui_func_export.unregister,
+        # Reverse position of its register step: right after the export UI,
+        # before the other socketless blueprint nodes.
+        blueprint_node_gimi_tangent.unregister,
         blueprint_node_naraka.unregister,
         blueprint_time_bake.unregister,
         blueprint_node_time_shapekey.unregister,

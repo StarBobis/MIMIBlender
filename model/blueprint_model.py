@@ -123,6 +123,15 @@ class BluePrintModel:
         from ..blueprint.outline_settings import snapshot as snapshot_outline
         self.outline_options = snapshot_outline(output_node)
 
+        # The GIMI per-Submesh TANGENT policy node is socketless, so the object
+        # traversal never reaches it; it is collected once for the whole tree.
+        self.gimi_tangent_nodes = []
+        self.gimi_tangent_measure_only = False
+        self.gimi_tangent_measure_node = None
+        if GlobalConfig.logic_name == LogicName.GIMI:
+            from ..blueprint.gimi_tangent_policy import collect_policy_nodes
+            self.gimi_tangent_nodes = collect_policy_nodes(tree)
+
         # Socketless metadata is scoped to this top-level export tree.
         # Collection also preflights user fields before any buffer writes.
         from ..games.wwmi.mod_info import collect_mod_info
@@ -1094,6 +1103,75 @@ class BluePrintModel:
         finally:
             self._group_instance_stack.append(group_node)
 
+    @staticmethod
+    def _submesh_display_name(workspace_model, submesh_name):
+        """Return the dropdown spelling of one Submesh, alias included.
+
+        The node rows are picked from the workspace display list, so a row can
+        carry the alias form that ``submesh_name`` itself does not have.
+        """
+        try:
+            parsed = workspace_model.parse_any_format_name(submesh_name)
+            if not parsed or not parsed.get("draw_ib"):
+                return ""
+            return workspace_model.get_display_name(
+                parsed["lod"], parsed["draw_ib"], parsed["component"])
+        except Exception:
+            # A name the workspace cannot parse simply has no alias spelling.
+            return ""
+
+    def _resolve_outline_options(self, workspace_model, submesh_name, draw_call_model_list):
+        """Return the option dict one Submesh exports with.
+
+        Without a GIMI policy node the blueprint-level snapshot is passed
+        through unchanged, so saved blueprints keep their previous behaviour.
+        With one, every Submesh gets its own copy: the caller would otherwise
+        hand the very same dict object to every SubMeshModel.
+        """
+        base_options = getattr(self, 'outline_options', {})
+        nodes = getattr(self, 'gimi_tangent_nodes', None)
+        if not nodes:
+            return base_options
+        from ..blueprint.gimi_tangent_policy import resolve_options
+        object_names = [model.obj_name for model in draw_call_model_list]
+        return resolve_options(
+            base_options,
+            submesh_name,
+            self._submesh_display_name(workspace_model, submesh_name),
+            object_names,
+            nodes,
+            measure_all=getattr(self, 'gimi_tangent_measure_only', False),
+        )
+
+    def _write_tangent_report(self, submesh_model):
+        """Copy one Submesh measurement back into the node row that owns it."""
+        report = (submesh_model.outline_options or {}).get('report_sink')
+        if not report:
+            return
+        from ..blueprint.gimi_tangent_policy import format_report, write_report
+        write_report(self.gimi_tangent_nodes, report,
+                     create_missing=getattr(self, 'gimi_tangent_measure_only', False),
+                     prefer_node=getattr(self, 'gimi_tangent_measure_node', None))
+        best = report.get('best')
+        print("[GIMI TANGENT] %s [%s] requested %s -> used %s ; best %s ; established %s"
+              % (report.get('submesh', ''), report.get('class', ''),
+                 report.get('policy_requested', ''), report.get('policy_used', ''),
+                 ("%s %s exact %.4f" % (best['policy'], best['weld'], best['exact'])) if best else "none",
+                 bool(report.get('established'))))
+        if getattr(self, 'gimi_tangent_measure_only', False):
+            # The Measure button asked for the detail; a normal export keeps
+            # the log short and leaves the full dump on the node row.
+            for line in format_report(report).splitlines():
+                print("[GIMI TANGENT] " + line)
+
+    def _warn_unmatched_tangent_rows(self, seen_submesh_keys):
+        """Report every policy row that no exported Submesh claimed."""
+        for node in getattr(self, 'gimi_tangent_nodes', None) or []:
+            for row in getattr(node, 'rows', []):
+                row_name = str(getattr(row, 'submesh_name', '') or '')
+                if row_name and row_name not in seen_submesh_keys:
+                    print("GIMI TANGENT policy: row '%s' matched no exported Submesh" % row_name)
+
     def parse_submesh_model_list(self) -> list[SubMeshModel]:
         """
         Parse a SubMeshModel list out of the current BluePrintModel.
@@ -1113,11 +1191,20 @@ class BluePrintModel:
         # Create a WorkSpaceModel to correct the new format's IndexCount/FirstIndex
         workspace_model = WorkSpaceModel()
 
+        seen_submesh_keys = set()
         for submesh_name, draw_call_model_list in draw_call_model_dict.items():
-            submesh_model = SubMeshModel(drawcall_model_list=draw_call_model_list, outline_options=getattr(self, 'outline_options', {}))
+            options = self._resolve_outline_options(workspace_model, submesh_name, draw_call_model_list)
+            submesh_model = SubMeshModel(drawcall_model_list=draw_call_model_list, outline_options=options)
             # In the new format match_index_count/match_first_index start at -1; correct them with WorkSpaceModel
             submesh_model.fix_indices_from_workspace(workspace_model)
+            self._write_tangent_report(submesh_model)
+            seen_submesh_keys.add(submesh_name)
+            display_name = self._submesh_display_name(workspace_model, submesh_name)
+            if display_name:
+                seen_submesh_keys.add(display_name)
             submesh_model_list.append(submesh_model)
+
+        self._warn_unmatched_tangent_rows(seen_submesh_keys)
 
         # Sort by match_first_index ascending so DrawIB-0 (the smallest FirstIndex) comes first
         # Submeshes whose match_first_index is -1 (unset) are pushed to the end
