@@ -717,11 +717,13 @@ class ObjBufferHelper:
                 if has_encoded_data and (GlobalConfig.logic_name == LogicName.EFMI ):
                     pass
                 elif (LogicName.uses_raw_vertex_attributes(GlobalConfig.logic_name)
-                      or GlobalConfig.logic_name == LogicName.APMI):
-                    # Raw-byte round-trip path (GIMI and SRMI): prefer the
+                      or GlobalConfig.logic_name in (LogicName.APMI, LogicName.HIMI)):
+                    # Raw-byte round-trip path (GIMI, SRMI and HIMI): prefer the
                     # lossless raw TANGENT bytes stored on import, and only fall
                     # back to Blender loop tangents when no raw payload exists
-                    # on this mesh.
+                    # on this mesh.  HIMI needs it because its slot carries
+                    # either the game's own tangent or a borrowed outline
+                    # normal, and a MikkTSpace tangent is neither.
                     data = ObjBufferHelper._load_raw_point_element(
                         mesh, RAW_TANGENT_ATTRIBUTE_PREFIX, d3d11_element, loop_vertex_indices
                     )
@@ -1299,6 +1301,21 @@ class ObjBufferHelper:
             # Only TANGENT is owned by this policy; COLOR keeps the legacy
             # global/object behaviour so enabling it still works on these rows.
             return ObjBufferHelper.average_normal_color(obj, result, game_type, dtype)
+        if policy and GlobalConfig.logic_name in (LogicName.HIMI, LogicName.SRMI):
+            # The per-Submesh policy of the HI3 and HSR nodes.  Both were
+            # measured on their own game, so an unknown policy name falls
+            # through to the legacy path instead of being guessed.
+            from ..utils import himi_tangent, srmi_tangent
+            game_module = himi_tangent if GlobalConfig.logic_name == LogicName.HIMI else srmi_tangent
+            if policy in game_module.POLICIES:
+                packed = numpy.frombuffer(b''.join(bytes(vertex) for vertex in vertices), dtype=dtype).copy()
+                from ..utils.outline_utils import rebuild_tangent_game
+                game_options = dict(options)
+                game_options['reference'] = ObjBufferHelper._has_raw_tangent_reference(obj, game_type)
+                result = rebuild_tangent_game(packed, indices, GlobalConfig.logic_name, game_options)
+                # Only TANGENT is owned by this policy; COLOR keeps the legacy
+                # global/object behaviour so enabling it still works on these rows.
+                return ObjBufferHelper.average_normal_color(obj, result, game_type, dtype)
         if GlobalConfig.logic_name in (LogicName.GIMI, LogicName.SRMI, LogicName.HIMI, LogicName.ZZMI):
             mode = options.get('mode', 'LEGACY')
             if mode in ('OFF', 'MODERN'):

@@ -162,6 +162,15 @@ class MeshCreateHelper:
                     elif element.SemanticName.startswith("COLOR"):
                         store_raw_bytes(mesh, RAW_COLOR_ALPHA_ATTRIBUTE_PREFIX + ":" + element.ElementName, data[:, 3:4], component_width)
 
+            if logic_name == LogicName.HIMI and element.SemanticName == "TANGENT":
+                # The HI3 slot holds either the game's own tangent or a
+                # borrowed outline normal, and Blender has no native place for
+                # either, so the bytes are kept for the TANGENT policy node and
+                # for an export that does not recalculate the channel.  Only
+                # TANGENT is stored here: the other raw attributes of the
+                # round-trip presets are not part of this change.
+                store_raw_bytes(mesh, RAW_TANGENT_ATTRIBUTE_PREFIX, data, element.ByteWidth)
+
             # Layout-aware YYSLS extraction describes interior byte gaps as
             # RAWDATA. Keep them out of color management and vertex groups;
             # point attributes carry the exact bytes through topology edits.

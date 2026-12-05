@@ -145,7 +145,19 @@ class SubMeshModel:
         # Layout failures must occur before any temporary source copies exist.
         # Other presets and legacy policies keep their previous validation path.
         from ..utils import tangent_weld
-        if (tangent_weld.is_exact_policy(self.outline_options.get('policy'))
+        game_policy = None
+        if GlobalConfig.logic_name in (LogicName.HIMI, LogicName.SRMI):
+            # The HI3 and HSR rules read NORMAL and the first UV set as well,
+            # so a row that owns TANGENT validates its own stricter layout and
+            # never depends on the blueprint-level outline target.
+            from ..utils import himi_tangent, srmi_tangent
+            game_module = himi_tangent if GlobalConfig.logic_name == LogicName.HIMI else srmi_tangent
+            if self.outline_options.get('policy') in game_module.POLICIES:
+                game_policy = game_module
+        if game_policy is not None:
+            from ..utils.outline_utils import validate_game_tangent_layout
+            validate_game_tangent_layout(self.d3d11_game_type.get_total_structured_dtype(), GlobalConfig.logic_name, self.outline_options)
+        elif (tangent_weld.is_exact_policy(self.outline_options.get('policy'))
                 and GlobalConfig.logic_name == LogicName.GIMI):
             # The verified per-Submesh rebuild validates its own stricter layout.
             from ..utils.outline_utils import validate_exact_layout

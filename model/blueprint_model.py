@@ -132,6 +132,22 @@ class BluePrintModel:
             from ..blueprint.gimi_tangent_policy import collect_policy_nodes
             self.gimi_tangent_nodes = collect_policy_nodes(tree)
 
+        # The HI3 and HSR policy nodes share one row engine and are collected
+        # the same way.  Only the active preset can own a row, so a node of
+        # another preset is left alone instead of being scored against rules
+        # that were measured on a different game.
+        #
+        # These three fields are the whole contract between the Measure button
+        # and the parse: the button sets the last two before it calls
+        # parse_submesh_model_list, and a normal export leaves them at their
+        # defaults so no row is created and nothing is measured twice.
+        self.game_tangent_nodes = []
+        self.game_tangent_measure_only = False
+        self.game_tangent_measure_node = None
+        if GlobalConfig.logic_name in (LogicName.HIMI, LogicName.SRMI):
+            from ..blueprint.tangent_policy import collect_policy_nodes as collect_game_nodes
+            self.game_tangent_nodes = collect_game_nodes(tree, GlobalConfig.logic_name)
+
         # Socketless metadata is scoped to this top-level export tree.
         # Collection also preflights user fields before any buffer writes.
         from ..games.wwmi.mod_info import collect_mod_info
@@ -1123,30 +1139,50 @@ class BluePrintModel:
     def _resolve_outline_options(self, workspace_model, submesh_name, draw_call_model_list):
         """Return the option dict one Submesh exports with.
 
-        Without a GIMI policy node the blueprint-level snapshot is passed
-        through unchanged, so saved blueprints keep their previous behaviour.
-        With one, every Submesh gets its own copy: the caller would otherwise
-        hand the very same dict object to every SubMeshModel.
+        Without a policy node the blueprint-level snapshot is passed through
+        unchanged, so saved blueprints keep their previous behaviour.  With one,
+        every Submesh gets its own copy: the caller would otherwise hand the
+        very same dict object to every SubMeshModel.
         """
         base_options = getattr(self, 'outline_options', {})
-        nodes = getattr(self, 'gimi_tangent_nodes', None)
-        if not nodes:
-            return base_options
-        from ..blueprint.gimi_tangent_policy import resolve_options
         object_names = [model.obj_name for model in draw_call_model_list]
-        return resolve_options(
-            base_options,
-            submesh_name,
-            self._submesh_display_name(workspace_model, submesh_name),
-            object_names,
-            nodes,
-            measure_all=getattr(self, 'gimi_tangent_measure_only', False),
-        )
+        display_str = self._submesh_display_name(workspace_model, submesh_name)
+        nodes = getattr(self, 'gimi_tangent_nodes', None)
+        if nodes:
+            from ..blueprint.gimi_tangent_policy import resolve_options
+            return resolve_options(
+                base_options,
+                submesh_name,
+                display_str,
+                object_names,
+                nodes,
+                measure_all=getattr(self, 'gimi_tangent_measure_only', False),
+            )
+        game_nodes = getattr(self, 'game_tangent_nodes', None)
+        if game_nodes:
+            # The row engine needs the preset explicitly: the same row type
+            # mechanism serves HI3 and HSR, and only the preset says which
+            # measured families a row may pin.
+            from ..blueprint.tangent_policy import resolve_options as resolve_game_options
+            return resolve_game_options(
+                base_options,
+                submesh_name,
+                display_str,
+                object_names,
+                game_nodes,
+                GlobalConfig.logic_name,
+                measure_all=getattr(self, 'game_tangent_measure_only', False),
+            )
+        return base_options
 
     def _write_tangent_report(self, submesh_model):
         """Copy one Submesh measurement back into the node row that owns it."""
         report = (submesh_model.outline_options or {}).get('report_sink')
         if not report:
+            return
+        game_nodes = getattr(self, 'game_tangent_nodes', None)
+        if game_nodes:
+            self._write_game_tangent_report(game_nodes, report)
             return
         from ..blueprint.gimi_tangent_policy import format_report, write_report
         write_report(self.gimi_tangent_nodes, report,
@@ -1164,6 +1200,34 @@ class BluePrintModel:
             for line in format_report(report).splitlines():
                 print("[GIMI TANGENT] " + line)
 
+    def _write_game_tangent_report(self, game_nodes, report):
+        """Write one HI3 or HSR measurement back into the row that owns it."""
+        from ..blueprint.tangent_policy import format_report as format_game_report
+        from ..blueprint.tangent_policy import write_report as write_game_report
+
+        preset = GlobalConfig.logic_name
+        # The preset travels with the call because the row engine resolves the
+        # rule module from it: HI3 and HSR share the row mechanism but not the
+        # measured families, and a report must never be scored against the
+        # other game's rules.
+        write_game_report(game_nodes, report, preset,
+                          create_missing=getattr(self, 'game_tangent_measure_only', False),
+                          prefer_node=getattr(self, 'game_tangent_measure_node', None))
+        best = report.get('best')
+        # One line per Submesh is what an export log can carry; the numbers
+        # themselves stay on the node row, where the user reads them.
+        print("[%s TANGENT] %s [%s] slot %s requested %s -> used %s ; best %s ; established %s"
+              % (preset, report.get('submesh', ''), report.get('class', ''),
+                 report.get('slot', ''), report.get('policy_requested', ''),
+                 report.get('policy_used', ''),
+                 ("%s exact %.4f" % (best['family'], best['exact'])) if best else "none",
+                 bool(report.get('established'))))
+        if getattr(self, 'game_tangent_measure_only', False):
+            # The Measure button asked for the detail; a normal export keeps
+            # the log short and leaves the full dump on the node row.
+            for line in format_game_report(report, preset).splitlines():
+                print("[%s TANGENT] %s" % (preset, line))
+
     def _warn_unmatched_tangent_rows(self, seen_submesh_keys):
         """Report every policy row that no exported Submesh claimed."""
         for node in getattr(self, 'gimi_tangent_nodes', None) or []:
@@ -1171,6 +1235,15 @@ class BluePrintModel:
                 row_name = str(getattr(row, 'submesh_name', '') or '')
                 if row_name and row_name not in seen_submesh_keys:
                     print("GIMI TANGENT policy: row '%s' matched no exported Submesh" % row_name)
+        # A row left behind by a renamed or removed Submesh would otherwise be
+        # silent: the user would believe the rule is applied while nothing
+        # exports with it.
+        for node in getattr(self, 'game_tangent_nodes', None) or []:
+            for row in getattr(node, 'rows', []):
+                row_name = str(getattr(row, 'submesh_name', '') or '')
+                if row_name and row_name not in seen_submesh_keys:
+                    print("%s TANGENT policy: row '%s' matched no exported Submesh"
+                          % (GlobalConfig.logic_name, row_name))
 
     def parse_submesh_model_list(self) -> list[SubMeshModel]:
         """

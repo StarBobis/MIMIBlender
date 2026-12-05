@@ -68,6 +68,8 @@ from .blueprint import blueprint_interaction_region_tools
 # The per-Submesh TANGENT policy node is GIMI only and socketless, so it
 # registers with the other socketless managers.
 from .blueprint import blueprint_node_gimi_tangent
+# The HI3 and HSR TANGENT policy nodes share one module and are socketless too.
+from .blueprint import blueprint_node_tangent_policy
 # The collector samples the control vertex groups while the export mesh exists.
 from .common.interaction import collector as interaction_collector
 
@@ -188,6 +190,7 @@ def _register_steps():
     yield blueprint_node_interaction.register
     yield blueprint_interaction_region_tools.register
     yield blueprint_node_gimi_tangent.register
+    yield blueprint_node_tangent_policy.register
     # The collector samples the control vertex groups while the temporary
     # export mesh still exists, so it has to be active during the export.
     yield interaction_collector.register
@@ -251,6 +254,7 @@ def unregister():
         # Reverse position of its register step: right after the export UI,
         # before the other socketless blueprint nodes.
         blueprint_node_gimi_tangent.unregister,
+        blueprint_node_tangent_policy.unregister,
         blueprint_node_naraka.unregister,
         blueprint_time_bake.unregister,
         blueprint_node_time_shapekey.unregister,

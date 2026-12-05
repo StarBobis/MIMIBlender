@@ -302,9 +302,27 @@ class ExportUtils:
                 # the base. Keep fixed COLOR/UV outline streams out of this path.
                 options = outline_options or {}
                 from ..utils import tangent_weld
+                # A row of the HI3 or HSR node owns TANGENT whatever the
+                # blueprint-level mode says, so it is tested before the MODERN
+                # branch: that branch would rebuild the morph with the base
+                # options, which scores a Blender tangent as if it were the
+                # shipped channel and overwrites the report the node shows.
+                game_module = None
+                if GlobalConfig.logic_name in (LogicName.HIMI, LogicName.SRMI):
+                    from ..utils import himi_tangent, srmi_tangent
+                    game_module = himi_tangent if GlobalConfig.logic_name == LogicName.HIMI else srmi_tangent
                 exact = (GlobalConfig.logic_name == LogicName.GIMI
                          and tangent_weld.is_exact_policy(options.get('policy')))
-                if ((options.get('mode') == 'MODERN' or exact) and outline_indices is not None
+                if (game_module is not None and outline_indices is not None
+                        and options.get('policy') in game_module.POLICIES):
+                    from .outline_utils import game_options_for_shape_key, rebuild_outline_for_options
+                    result = shape_key_buffer_dict[shapekey_name]
+                    # A morph has no channel of its own, so it follows the rule
+                    # the base buffer ended up with.
+                    morph_options = game_options_for_shape_key(options, GlobalConfig.logic_name)
+                    result.element_vertex_ndarray = rebuild_outline_for_options(
+                        result.element_vertex_ndarray, outline_indices, GlobalConfig.logic_name, morph_options)
+                elif ((options.get('mode') == 'MODERN' or exact) and outline_indices is not None
                         and (GlobalConfig.logic_name in (LogicName.GIMI, LogicName.SRMI)
                              or GlobalConfig.logic_name == LogicName.HIMI and options.get('himi_target') != 'COLOR')):
                     from .outline_utils import exact_options_for_shape_key, rebuild_outline_for_options
