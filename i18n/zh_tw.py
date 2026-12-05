@@ -1731,6 +1731,7 @@ TRANSLATIONS_ZH_TW = {
     "The verified weld requires 32-bit float positions": "已驗證的焊接要求 32 位浮點位置",
     "The stored-normal TANGENT rebuild needs a NORMAL field": "儲存法線 TANGENT 重建需要 NORMAL 欄位",
     "No imported channel to measure; the default family was written": "沒有可實測的匯入通道；已寫入預設權重族",
+    "No imported channel to measure; {policy} was written": "沒有可實測的匯入通道；已寫入 {policy}",
     "No imported channel to measure; nothing was written": "沒有可實測的匯入通道；沒有寫入任何內容",
     "Measuring is off, so nothing was scored and the imported channel was kept": "已關閉實測，因此沒有評分，匯入通道保持原樣",
     "Measuring is off, so nothing was scored and {policy} was written": "已關閉實測，因此沒有評分，已寫入 {policy}",

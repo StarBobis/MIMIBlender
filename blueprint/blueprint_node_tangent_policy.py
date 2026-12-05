@@ -334,6 +334,10 @@ class MIMI_OT_TangentPolicyApplyRecommendations(I18nOperator):
                 # Measuring was switched off, so there is no evidence either
                 # way and no rule may be taken away from the user.
                 continue
+            if not row.has_reference:
+                # A mesh without an imported channel was never scored, so "not
+                # established" is not a statement about the data here either.
+                continue
             if row.established:
                 # A rule reproduces this channel: follow it.  A row on AUTO
                 # already does, so only a pinned rule needs to change.
@@ -560,13 +564,13 @@ class _TangentPolicyNodeMixin:
         if not entry.has_reference:
             # Nothing was scored, so this is not a statement about the data.
             # What went out is what the row really did: a KEEP row writes
-            # nothing, so it must not claim a family was written.
+            # nothing, and a row that wrote names the rule it really used.
             if entry.recommended_policy == module.POLICY_KEEP:
                 hint.label(text=tr("No imported channel to measure; nothing was written"),
                            icon='INFO')
             else:
-                hint.label(text=tr("No imported channel to measure; the default family was written"),
-                           icon='INFO')
+                hint.label(text=tr("No imported channel to measure; {policy} was written").format(
+                    policy=entry.recommended_policy), icon='INFO')
             return
         # The slot family is read from the channel itself, so a Submesh that
         # stores a borrowed outline normal can say so.

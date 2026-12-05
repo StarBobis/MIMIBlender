@@ -572,6 +572,35 @@ class PolicyNodeTests(unittest.TestCase):
             self.assertFalse(other.established)
             self.assertTrue(other.has_reference)
 
+    def test_a_row_without_a_reference_keeps_its_pin(self):
+        # "Not established" on a mesh with no imported channel is not a
+        # statement about the data, so applying the recommendations must not
+        # take the user's explicit rule away, and the hint has to name the
+        # rule that really went out.
+        for preset in PRESETS:
+            module = module_for(preset)
+            node = self._node(preset)
+            row = node.rows.add()
+            row.submesh_name = 'LOD0.12345678-0'
+            row.policy = module.FAMILIES[0]
+            row.measured = True
+            row.established = False
+            row.has_reference = False
+            bpy.ops.mimi.tangent_policy_apply_recommendations(
+                tree_name=self.tree.name, node_name=node.name)
+            self.assertEqual(row.policy, module.FAMILIES[0])
+            written = policy.finalize_report(
+                {'submesh': 'LOD0.12345678-0', 'reference': False, 'best': None,
+                 'policy_used': module.FAMILIES[0], 'written': True}, preset)
+            policy.write_report([node], written, preset)
+            layout = _FakeLayout()
+            with patch('MIMIBlender.blueprint.blueprint_node_tangent_policy.tr',
+                       lambda text: text):
+                node._draw_row_hint(layout, row, module)
+            labels = [text for kind, text in layout.calls if kind == 'label']
+            self.assertIn("No imported channel to measure; %s was written" % module.FAMILIES[0],
+                          labels)
+
     def test_report_without_a_reference_is_never_established(self):
         # A mesh with no imported channel has no evidence, so the row must say
         # "not established" instead of recommending a rule it cannot support.
@@ -614,13 +643,17 @@ class PolicyNodeTests(unittest.TestCase):
             row.policy = module.FAMILIES[-1]
             row.measured = True
             row.established = True
+            row.has_reference = True
             row.recommended_policy = module.FAMILIES[0]
             # A pinned rule nothing reproduces falls back to keeping the bytes.
+            # Both rows were scored, which is what separates them from a mesh
+            # that carries no imported channel at all.
             pinned = node.rows.add()
             pinned.submesh_name = 'LOD0.12345678-1'
             pinned.policy = module.FAMILIES[0]
             pinned.measured = True
             pinned.established = False
+            pinned.has_reference = True
             bpy.ops.mimi.tangent_policy_apply_recommendations(
                 tree_name=self.tree.name, node_name=node.name)
             self.assertEqual(row.policy, module.FAMILIES[0])
@@ -955,10 +988,11 @@ class GameRebuildTests(unittest.TestCase):
             # Every pinned UV-free family builds from positions and normals.
             for family in module.uv_free_families():
                 expected = module.rebuild(POSITIONS.astype(numpy.float64), NORMALS, None,
-                                          TRIANGLES, family)
+                                          TRIANGLES, family,
+                                          source_w=vb['TANGENT'][:, 3])
                 result = rebuild_tangent_game(vb, index, preset, dict(policy=family))
-                numpy.testing.assert_allclose(result['TANGENT'][USED, :3],
-                                              expected[USED, :3], atol=1e-6)
+                numpy.testing.assert_allclose(result['TANGENT'][USED], expected[USED],
+                                              atol=1e-6)
             # A pinned UV-reading family cannot be built and says so.
             for family in module.FAMILIES:
                 if module.needs_uv(family):
@@ -972,6 +1006,23 @@ class GameRebuildTests(unittest.TestCase):
             self.assertTrue(sink['candidates'])
             self.assertTrue(all(not module.needs_uv(row['family'])
                                 for row in sink['candidates']))
+            # A row that resolves its rule from the data must not take the whole
+            # export down when the default rule needs a UV set this mesh has
+            # none of: it keeps the buffer and reports why.
+            for policy_name in (module.POLICY_AUTO, module.POLICY_REBUILD):
+                sink = {}
+                result = rebuild_tangent_game(
+                    vb, index, preset,
+                    dict(policy=policy_name, reference=False, report_sink=sink))
+                if module.needs_uv(module.DEFAULT_FAMILY):
+                    self.assertEqual(result.tobytes(), original)
+                    self.assertFalse(sink['written'])
+                    self.assertEqual(sink['policy_used'], module.POLICY_KEEP)
+                    self.assertTrue(sink['uv_missing'])
+                else:
+                    self.assertTrue(sink['written'])
+                    self.assertEqual(sink['policy_used'], module.DEFAULT_FAMILY)
+                    self.assertFalse(sink['uv_missing'])
 
     def test_only_the_referenced_vertices_are_scored(self):
         # A loose point left behind by an edit carries no channel to compare, so
@@ -1106,6 +1157,11 @@ class GameRebuildTests(unittest.TestCase):
                                  ('TEXCOORD', 'f4', 2)])
         with self.assertRaises(ValueError):
             validate_game_tangent_layout(no_normal, 'HIMI', {})
+        # The field a row owns has to exist as well.
+        no_tangent = numpy.dtype([('POSITION', 'f4', 3), ('NORMAL', 'f4', 3),
+                                  ('TEXCOORD', 'f4', 2)])
+        with self.assertRaises(ValueError):
+            validate_game_tangent_layout(no_tangent, 'HIMI', {})
         # A layout without a UV set is legal: KEEP writes nothing and the
         # UV-free families work from positions and normals.  Only a row that
         # pins a UV-reading rule is refused, and it is refused early.

@@ -276,6 +276,10 @@ def format_report(report, preset):
     lines.append("vertices %d  scored %d  triangles %d  reference %s"
                  % (int(report.get("vertices", 0)), int(report.get("scored", 0)),
                     int(report.get("triangles", 0)), bool(report.get("reference"))))
+    if report.get("uv_missing"):
+        # The resolved rule needed a UV set this mesh does not carry, so the
+        # dump has to say why nothing was written.
+        lines.append("uv missing True")
     if report.get("w_histogram"):
         lines.append("stored w %s" % report["w_histogram"])
     for row in report.get("candidates", []):

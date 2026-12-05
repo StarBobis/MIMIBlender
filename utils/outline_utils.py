@@ -564,6 +564,15 @@ def rebuild_tangent_game(vertices, indices, preset, options):
     elif policy == module.POLICY_KEEP:
         written = False
 
+    # A rule that reads a UV set cannot be built on a mesh that carries none.
+    # An explicit pin is a configuration error and stays a loud failure, but a
+    # row that resolves its rule from the data must never take the whole export
+    # down: it keeps the buffer and says why.
+    uv_missing = bool(uvs is None and module.needs_uv(chosen))
+    if uv_missing and policy in (module.POLICY_AUTO, module.POLICY_REBUILD):
+        chosen = module.POLICY_KEEP
+        written = False
+
     # The report is completed before any early return, so a measurement that
     # writes nothing still tells the node what it found.
     report.update({
@@ -575,6 +584,8 @@ def rebuild_tangent_game(vertices, indices, preset, options):
         # A report that scored nothing because measuring was switched off must
         # never be read as "this mesh carries no imported channel".
         'measure_disabled': bool(reference and not measure_enabled),
+        # True when the resolved rule needed a UV set this mesh does not have.
+        'uv_missing': uv_missing,
     })
     if measure_only or not written:
         return vb
@@ -582,7 +593,7 @@ def rebuild_tangent_game(vertices, indices, preset, options):
     # Nothing above needs a UV set, but the rule that was chosen may: a pinned
     # UV-reading family on a mesh that carries no readable UV is the one case
     # that really cannot be built, and it says so instead of writing nonsense.
-    if uvs is None and module.needs_uv(chosen):
+    if uv_missing:
         raise ValueError(tr('The TANGENT rebuild needs a TEXCOORD field'))
     # A morph or an edited mesh has no shipped sign to keep, so KEEP_SOURCE
     # falls back to the rule itself when the field carries no fourth component.
