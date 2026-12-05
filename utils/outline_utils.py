@@ -446,6 +446,12 @@ def rebuild_tangent_game(vertices, indices, preset, options):
         score every candidate and write nothing, used by the Measure button.
     ``report_sink``
         a per-Submesh dict that receives the measurement.
+    ``uv_source``
+        an optional packed buffer whose first UV set replaces the one of
+        ``vertices``.  A shape-key morph carries only the Position-category
+        streams, so its own UV field is zero-filled; the caller hands over the
+        base rows of the same vertices, which are the UVs the game really uses
+        for them.
     """
     from ..i18n.i18n import tr
     from . import himi_tangent, srmi_tangent, tangent_weld
@@ -473,8 +479,11 @@ def rebuild_tangent_game(vertices, indices, preset, options):
     normals = decode_direction(vb['NORMAL'])[:, :3]
     # A mesh without a readable UV set is not an error: KEEP writes nothing and
     # the UV-free families work from positions and normals.  Only the rules
-    # that read a UV set are narrowed out below.
-    uvs = game_tangent_uv_values(vb)
+    # that read a UV set are narrowed out below.  A morph buffer carries only
+    # the Position-category streams, so the caller can hand over the base rows
+    # of the same vertices; those are the UVs the game really uses for them.
+    uv_source = options.get('uv_source')
+    uvs = game_tangent_uv_values(vb if uv_source is None else uv_source)
     field = vb['TANGENT']
     # The stored channel is decoded once here and used both as the reference
     # the candidates are scored against and as the source of the fourth
@@ -505,6 +514,12 @@ def rebuild_tangent_game(vertices, indices, preset, options):
         # whether a Submesh stores a tangent or a borrowed outline normal.
         'slot': module.classify_slot(stored, normals) if reference else '',
         'w_histogram': tangent_weld.stored_w_histogram(stored),
+        # A rule that cannot derive a direction for a vertex never writes a zero
+        # vector; these three counters say how often that happened and what the
+        # vertex received instead.  They stay zero on a path that writes nothing.
+        'undefined_directions': 0,
+        'kept_buffer_directions': 0,
+        'normal_fallback_directions': 0,
     })
 
     # Every candidate is scored the way the destination field can store it, so
@@ -600,11 +615,36 @@ def rebuild_tangent_game(vertices, indices, preset, options):
     source_w = stored[:, 3] if stored.shape[1] >= 4 else None
     generated = module.rebuild(positions, normals, uvs, triangles, chosen,
                                w_mode=w_mode, source_w=source_w)
-    # Only the vertices the index buffer references are written; a loose point
-    # keeps its imported bytes.
-    field[used, :3] = encode_direction(generated[used, :3], field.dtype)
+    # A rule can leave a vertex with no direction at all.  A UV-degenerate
+    # triangle contributes nothing, so a vertex whose every incident triangle is
+    # degenerate has no UV derivative, and a weld group whose weighted sum
+    # cancels can fall back to a zero-area face normal.  A zero vector is not a
+    # tangent, so such a vertex keeps the direction the buffer already carries -
+    # the imported channel on a mesh that has one - and only falls back to the
+    # vertex's own normal when the buffer carries none.  The measurement above
+    # still scored those rows as not reproduced, so a rule is never credited for
+    # bytes it did not derive.  Both events are counted in the report.
+    direction = generated[:, :3]
+    undefined = numpy.linalg.norm(direction, axis=1) <= 1e-12
+    kept = undefined & (numpy.linalg.norm(stored[:, :3], axis=1) > 1e-12)
+    invented = undefined & ~kept
+    report.update({
+        'undefined_directions': int(undefined[used].sum()),
+        'kept_buffer_directions': int(kept[used].sum()),
+        'normal_fallback_directions': int(invented[used].sum()),
+    })
+    # Only the vertices the index buffer references are written, and a vertex
+    # that keeps the buffer's own direction is left byte-identical instead of
+    # being decoded and encoded again.
+    rows = used[~kept[used]]
+    values = numpy.array(direction[rows], dtype=numpy.float64, copy=True)
+    invented_rows = invented[rows]
+    if invented_rows.any():
+        normal_length = numpy.linalg.norm(normals[rows], axis=1, keepdims=True)
+        values[invented_rows] = (normals[rows] / numpy.maximum(normal_length, 1e-20))[invented_rows]
+    field[rows, :3] = encode_direction(values, field.dtype)
     if field.shape[1] >= 4 and generated.shape[1] >= 4:
-        field[used, 3] = encode_direction(generated[used, 3], field.dtype)
+        field[rows, 3] = encode_direction(generated[rows, 3], field.dtype)
     return vb
 
 

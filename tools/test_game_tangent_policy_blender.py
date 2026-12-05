@@ -806,6 +806,83 @@ class GameRebuildTests(unittest.TestCase):
             dict(policy='COPY_NORMAL', w_mode='HANDEDNESS'))
         numpy.testing.assert_array_equal(result['TANGENT'][USED, 3], -1.0)
 
+    def _degenerate_uv_buffer(self):
+        """Return the fan with the second triangle collapsed in UV space.
+
+        Three UVs on one point make the UV determinant of that triangle exactly
+        zero, so every UV-derivative rule has nothing to accumulate for its three
+        vertices.  The first triangle stays usable, which is what makes the
+        undefined rows a property of the rule and not of the whole mesh.
+        """
+        vb = fan_buffer()
+        vb['TEXCOORD'][3:6] = (0.5, 0.5)
+        return vb
+
+    def test_a_rule_with_no_direction_never_writes_a_zero_tangent(self):
+        # A UV-degenerate triangle contributes nothing, so a vertex whose every
+        # incident triangle is degenerate has no UV derivative at all.  Writing
+        # (0, 0, 0) into the channel would be a broken tangent, so such a vertex
+        # keeps the bytes the buffer already carries, fourth component included.
+        index = TRIANGLES.reshape(-1)
+        undefined = [3, 4, 5]
+        defined = [0, 1, 2]
+        for preset, family in (('SRMI', 'UV_TANGENT'), ('HIMI', 'PART2'), ('HIMI', 'LEGACY')):
+            vb = self._degenerate_uv_buffer()
+            imported = vb['TANGENT'].copy()
+            sink = {}
+            result = rebuild_tangent_game(
+                vb, index, preset,
+                dict(policy=family, reference=True, report_sink=sink))
+            self.assertEqual(sink['undefined_directions'], 3, '%s %s' % (preset, family))
+            self.assertEqual(sink['kept_buffer_directions'], 3)
+            self.assertEqual(sink['normal_fallback_directions'], 0)
+            numpy.testing.assert_array_equal(result['TANGENT'][undefined], imported[undefined])
+            # No referenced vertex may end up without a direction.
+            lengths = numpy.linalg.norm(result['TANGENT'][USED, :3], axis=1)
+            self.assertTrue(numpy.all(lengths > 0.5), '%s %s' % (preset, family))
+            # The rows the rule does define still carry the rule itself.
+            expected = module_for(preset).rebuild(
+                POSITIONS.astype(numpy.float64), NORMALS,
+                vb['TEXCOORD'].astype(numpy.float64), TRIANGLES, family)
+            numpy.testing.assert_allclose(
+                result['TANGENT'][defined, :3], expected[defined, :3], atol=1e-6)
+
+    def test_a_vertex_without_a_direction_falls_back_to_its_own_normal(self):
+        # A fresh or edited buffer has no channel to keep, so the only non-zero
+        # direction left is the vertex's own normal - the same value the
+        # copy-normal family writes.
+        index = TRIANGLES.reshape(-1)
+        undefined = [3, 4, 5]
+        for preset, family in (('SRMI', 'UV_TANGENT'), ('HIMI', 'PART2')):
+            vb = self._degenerate_uv_buffer()
+            vb['TANGENT'] = 0.0
+            sink = {}
+            result = rebuild_tangent_game(
+                vb, index, preset,
+                dict(policy=family, reference=False, report_sink=sink))
+            self.assertEqual(sink['undefined_directions'], 3, '%s %s' % (preset, family))
+            self.assertEqual(sink['kept_buffer_directions'], 0)
+            self.assertEqual(sink['normal_fallback_directions'], 3)
+            numpy.testing.assert_allclose(
+                result['TANGENT'][undefined, :3],
+                numpy.tile((0.0, 0.0, 1.0), (len(undefined), 1)), atol=1e-6)
+            lengths = numpy.linalg.norm(result['TANGENT'][USED, :3], axis=1)
+            self.assertTrue(numpy.all(lengths > 0.5), '%s %s' % (preset, family))
+
+    def test_a_measurement_that_writes_nothing_reports_no_undefined_rows(self):
+        # The counters describe what a write did, so a Measure-only pass has to
+        # leave them at zero instead of reporting rows it never wrote.
+        vb = self._degenerate_uv_buffer()
+        original = vb.tobytes()
+        sink = {}
+        result = rebuild_tangent_game(
+            vb, TRIANGLES.reshape(-1), 'SRMI',
+            dict(policy='UV_TANGENT', reference=True, measure_only=True, report_sink=sink))
+        self.assertEqual(sink['undefined_directions'], 0)
+        self.assertEqual(sink['kept_buffer_directions'], 0)
+        self.assertEqual(sink['normal_fallback_directions'], 0)
+        self.assertEqual(result.tobytes(), original)
+
     def test_auto_picks_a_family_that_reproduces_the_channel(self):
         # The whole point of AUTO: a channel that one family generated has to
         # come back out of the export as that family, not as the default.
@@ -1409,13 +1486,18 @@ class ExportPipelineTests(unittest.TestCase):
             # The morph is rebuilt with the same rule on the deformed positions,
             # so it differs from the base instead of reverting to a raw tangent.
             shape = model.shape_key_buffer_dict['Bend'].element_vertex_ndarray
-            shape_uv = shape[game_tangent_uv_field(shape.dtype)]
+            # A morph buffer carries only the Position-category streams, so its
+            # own UV field is zero-filled and the rule has to read the UVs of
+            # the base rows the morph shares.
             shape_expected = module.rebuild(shape['POSITION'].astype(numpy.float64),
                                             shape['NORMAL'].astype(numpy.float64),
-                                            shape_uv.astype(numpy.float64),
+                                            uvs[uv_field].astype(numpy.float64),
                                             triangles, module.DEFAULT_FAMILY)
             numpy.testing.assert_allclose(
                 shape['TANGENT'][used, :3], shape_expected[used, :3], atol=1e-6)
+            # No morph vertex may be left without a direction.
+            self.assertTrue(numpy.all(
+                numpy.linalg.norm(shape['TANGENT'][used, :3], axis=1) > 0.5))
             self.assertFalse(numpy.allclose(
                 base['TANGENT'][used, :3], shape['TANGENT'][used, :3], atol=1e-6))
             # The report reached the option sink the node reads back.
@@ -1455,20 +1537,24 @@ class ExportPipelineTests(unittest.TestCase):
             sink = {}
             model = self._build(obj, dict(mode='MODERN', policy=module.POLICY_AUTO,
                                           report_sink=sink))
-            base, _uvs, triangles = self._exported_arrays(model)
+            base, uvs, triangles = self._exported_arrays(model)
+            base_uv = uvs[game_tangent_uv_field(uvs.dtype)]
             used = numpy.unique(triangles)
             self.assertTrue(sink['reference'])
             self.assertTrue(sink['established'])
             self.assertEqual(sink['policy_used'], family)
             # The morph follows that rule, not the default family.
             shape = model.shape_key_buffer_dict['Bend'].element_vertex_ndarray
-            shape_uv = shape[game_tangent_uv_field(shape.dtype)]
+            # The morph shares the UV stream of the base, so the rule reads the
+            # base rows here as well.
             shape_expected = module.rebuild(shape['POSITION'].astype(numpy.float64),
                                             shape['NORMAL'].astype(numpy.float64),
-                                            shape_uv.astype(numpy.float64),
+                                            base_uv.astype(numpy.float64),
                                             triangles, family)
             numpy.testing.assert_allclose(
                 shape['TANGENT'][used, :3], shape_expected[used, :3], atol=1e-6)
+            self.assertTrue(numpy.all(
+                numpy.linalg.norm(shape['TANGENT'][used, :3], axis=1) > 0.5))
             # The morph never overwrote the report the node row shows.
             self.assertEqual(sink['policy_used'], family)
             self.assertTrue(sink['written'])
