@@ -121,6 +121,7 @@ class BlueprintMenuTests(unittest.TestCase):
         layout = self.draw(menus.draw_node_context_menu)
         self.assertEqual({name for name, _ in layout.operators}, {
             'node.add_node',
+            'mimi.copy_blueprint_nodes', 'mimi.paste_blueprint_nodes',
             'mimi.make_group', 'mimi.align_nodes', 'mimi.batch_connect_nodes',
             'mimi.refresh_blueprint', 'mimi.batch_set_selected_object_node_submesh',
         })
@@ -152,6 +153,9 @@ class BlueprintMenuTests(unittest.TestCase):
         # Shared Blender menu hooks must not leak blueprint commands into
         # shader editors or ordinary object-selection contexts.
         self.area.spaces.active.tree_type = 'ShaderNodeTree'
+        with bpy.context.temp_override(area=self.area):
+            self.assertFalse(bpy.ops.mimi.copy_blueprint_nodes.poll())
+            self.assertFalse(bpy.ops.mimi.paste_blueprint_nodes.poll())
         for callback in (menus.draw_node_add_menu, menus.draw_node_context_menu):
             layout = self.draw(callback)
             self.assertEqual((layout.operators, layout.menus), ([], []))

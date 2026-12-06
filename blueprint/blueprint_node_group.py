@@ -20,6 +20,7 @@ TREE_IDNAME = "MIMIBlueprintTreeType"
 GROUP_NODE_IDNAME = "SSMTBlueprintGroupNode"
 GROUP_INPUT_IDNAME = "NodeGroupInput"
 GROUP_OUTPUT_IDNAME = "NodeGroupOutput"
+RECURSIVE_GROUP_COPY = "_mimi_recursive_group_copy"
 
 # Navigation belongs to an editor instance, not to the shared group datablock:
 # one group tree can be opened through more than one Group node.
@@ -45,7 +46,7 @@ class BoundaryOutput:
 
 def _tree_from_context(context):
     space = getattr(context, "space_data", None)
-    if not isinstance(space, bpy.types.SpaceNodeEditor):
+    if not isinstance(space, bpy.types.SpaceNodeEditor) or space.tree_type != TREE_IDNAME:
         return None
     tree = getattr(space, "edit_tree", None) or getattr(space, "node_tree", None)
     if getattr(tree, "bl_idname", "") != TREE_IDNAME:
@@ -125,14 +126,20 @@ def partition_links(tree, selected):
 def _expand_frame_selection(nodes):
     """Selecting a Frame always includes all of its descendants."""
     selected = set(nodes)
-    changed = True
-    while changed:
-        changed = False
-        for node in list(selected):
-            for candidate in node.id_data.nodes:
-                if candidate.parent == node and candidate not in selected:
-                    selected.add(candidate)
-                    changed = True
+    frames = [node for node in selected if node.bl_idname == "NodeFrame"]
+    if not frames:
+        return selected
+    # Index the relationships once, even when a whole large tree is selected.
+    children = {}
+    for candidate in frames[0].id_data.nodes:
+        if candidate.parent:
+            children.setdefault(candidate.parent, []).append(candidate)
+    while frames:
+        for child in children.get(frames.pop(), ()):
+            if child not in selected:
+                selected.add(child)
+                if child.bl_idname == "NodeFrame":
+                    frames.append(child)
     return selected
 
 
@@ -725,7 +732,14 @@ class MMTBlueprintGroupNode(MIMINodeBase):
         return bool(node_tree and getattr(node_tree, "bl_idname", "") == TREE_IDNAME)
 
     def copy(self, source):
-        self.node_tree = source.node_tree
+        # Blender's native node clipboard restores this pointer before calling
+        # copy(). Reassigning a valid pointer would rebuild sockets while the
+        # native operator is still mapping links. Signal a recursive paste
+        # so the clipboard operator can roll back the entire selection.
+        child = source.node_tree
+        if child and would_create_group_cycle(self.id_data, child):
+            self.node_tree = None
+            self[RECURSIVE_GROUP_COPY] = True
 
     def free(self):
         pass

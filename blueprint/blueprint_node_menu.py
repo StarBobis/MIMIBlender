@@ -1,5 +1,6 @@
 
 import json
+import sys
 import time
 
 import bpy
@@ -10,6 +11,7 @@ from ..common.interaction import backend as interaction_backend
 from ..common import texture_format_service
 from ..i18n.i18n import I18nOperator, tr, translatable
 
+from . import blueprint_node_clipboard
 from .blueprint_export_helper import BlueprintExportHelper
 from .blueprint_node_obj import ObjectPersistentIdManager
 from .texture_node_refresh import refresh_tree_texture_nodes
@@ -1124,6 +1126,10 @@ def draw_node_context_menu(self, context):
     
     layout = self.layout
     layout.separator()
+    layout.operator_context = 'INVOKE_REGION_WIN'
+    layout.operator("mimi.copy_blueprint_nodes", text=tr("Copy Blueprint Nodes"), icon='COPYDOWN')
+    layout.operator("mimi.paste_blueprint_nodes", text=tr("Paste Blueprint Nodes"), icon='PASTEDOWN')
+    layout.separator()
     _draw_cross_ib_entry(layout)
     layout.operator("mimi.make_group", text=tr("Make Group"), icon='NODETREE')
     layout.operator("mimi.align_nodes", text=tr("Align Nodes in Grid"), icon='GRID')
@@ -1132,6 +1138,17 @@ def draw_node_context_menu(self, context):
     # object node references in a single click.
     layout.operator("mimi.refresh_blueprint", text=tr("Refresh Blueprint"), icon='FILE_REFRESH')
     layout.operator("mimi.batch_set_selected_object_node_submesh", text=tr("Batch Set Selected Nodes to Submesh"), icon='OUTLINER_COLLECTION')
+
+
+def _node_shortcuts():
+    # Operators poll the blueprint tree so native shortcuts continue to work
+    # in material, geometry and compositor editors.
+    yield 'mimi.make_group', 'G', {'ctrl': True}
+    yield 'mimi.group_tab', 'TAB', {}
+    for operator, key in (('mimi.copy_blueprint_nodes', 'C'), ('mimi.paste_blueprint_nodes', 'V')):
+        yield operator, key, {'ctrl': True}
+        if sys.platform == 'darwin':
+            yield operator, key, {'oskey': True}
 
 
 def register():
@@ -1147,6 +1164,8 @@ def register():
     bpy.utils.register_class(MIMIMT_ObjectContextMenuSub)
     bpy.utils.register_class(MIMIMT_TextureAssignMenu)
     bpy.utils.register_class(MIMIMT_DynamicModMenu)
+    for cls in blueprint_node_clipboard.CLASSES:
+        bpy.utils.register_class(cls)
     bpy.types.NODE_MT_add.prepend(draw_node_add_menu)
     # Add to the 3D viewport object context menu.
     bpy.types.VIEW3D_MT_object_context_menu.append(draw_objects_context_menu_add)
@@ -1161,13 +1180,8 @@ def register():
     keyconfig = wm.keyconfigs.addon
     if keyconfig:
         keymap = keyconfig.keymaps.new(name='Node Editor', space_type='NODE_EDITOR')
-        if not any(
-            item.idname == 'mimi.make_group' and item.type == 'G' and item.ctrl
-            for item in keymap.keymap_items
-        ):
-            keymap.keymap_items.new('mimi.make_group', 'G', 'PRESS', ctrl=True)
-        if not any(item.idname == 'mimi.group_tab' and item.type == 'TAB' for item in keymap.keymap_items):
-            keymap.keymap_items.new('mimi.group_tab', 'TAB', 'PRESS')
+        for operator, key, modifiers in _node_shortcuts():
+            keymap.keymap_items.new(operator, key, 'PRESS', **modifiers)
 
 def unregister():
     wm = bpy.context.window_manager
@@ -1175,11 +1189,9 @@ def unregister():
     if keyconfig:
         keymap = keyconfig.keymaps.get('Node Editor')
         if keymap:
+            shortcuts = {operator for operator, _, _ in _node_shortcuts()}
             for item in list(keymap.keymap_items):
-                if (
-                    (item.idname == 'mimi.make_group' and item.type == 'G' and item.ctrl)
-                    or (item.idname == 'mimi.group_tab' and item.type == 'TAB')
-                ):
+                if item.idname in shortcuts:
                     keymap.keymap_items.remove(item)
     bpy.types.NODE_MT_context_menu.remove(draw_node_context_menu)
     bpy.types.NODE_MT_add.remove(draw_node_add_menu)
@@ -1187,6 +1199,8 @@ def unregister():
     if hasattr(bpy.types, "OUTLINER_MT_object"):
         bpy.types.OUTLINER_MT_object.remove(draw_objects_context_menu_add)
 
+    for cls in reversed(blueprint_node_clipboard.CLASSES):
+        bpy.utils.unregister_class(cls)
     bpy.utils.unregister_class(MIMIMT_ObjectContextMenuSub)
     bpy.utils.unregister_class(MIMIMT_TextureAssignMenu)
     bpy.utils.unregister_class(MIMIMT_DynamicModMenu)

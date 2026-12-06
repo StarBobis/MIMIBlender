@@ -35,6 +35,11 @@ class MIMINode_WWMI_Mod_Info(MIMINodeBase):
         # Hide from search as well as the add menu outside the WWMI preset.
         return super().poll(ntree) and GlobalConfig.logic_name == LogicName.WWMI
 
+    def poll_instance(self, ntree):
+        # Existing instances may be copied even while a different preset is
+        # active, just as Blender can open a file that already contains one.
+        return MIMINodeBase.poll(ntree)
+
     def init(self, context):
         self.width = 340
 
