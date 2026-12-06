@@ -459,14 +459,14 @@ class PolicyNodeTests(unittest.TestCase):
             self.assertFalse(policy.migrate_row(picked, preset))
             self.assertEqual(picked.policy, module.FAMILIES[-1])
 
-    def test_the_add_menu_entry_draws_simplified_node_only_for_gimi_and_himi(self):
-        for preset in (LogicName.GIMI, LogicName.HIMI):
+    def test_the_add_menu_entry_draws_simplified_node_for_gimi_himi_and_wwmi(self):
+        for preset in (LogicName.GIMI, LogicName.HIMI, LogicName.WWMI):
             GlobalConfig.logic_name = preset
             layout = _FakeLayout()
             menu._draw_tangent_recalc_entry(layout)
             added = [entry.assigned.get('type') for entry in layout.entries]
             self.assertEqual(added, ['MIMINode_Outline_Tangent_Recalc'])
-        for preset in (LogicName.SRMI, LogicName.ZZMI, LogicName.WWMI):
+        for preset in (LogicName.SRMI, LogicName.ZZMI):
             GlobalConfig.logic_name = preset
             layout = _FakeLayout()
             menu._draw_tangent_recalc_entry(layout)
@@ -488,13 +488,13 @@ class PolicyNodeTests(unittest.TestCase):
         self.addCleanup(setattr, space, 'tree_type', previous_tree_type)
         space.tree_type = 'MIMIBlueprintTreeType'
         context = SimpleNamespace(space_data=space)
-        for preset in (LogicName.GIMI, LogicName.HIMI):
+        for preset in (LogicName.GIMI, LogicName.HIMI, LogicName.WWMI):
             GlobalConfig.logic_name = preset
             layout = _FakeLayout()
             menu.draw_node_add_menu(SimpleNamespace(layout=layout), context)
             added = [entry.assigned.get('type') for entry in layout.entries]
             self.assertIn('MIMINode_Outline_Tangent_Recalc', added)
-        for preset in (LogicName.SRMI, LogicName.ZZMI, LogicName.WWMI):
+        for preset in (LogicName.SRMI, LogicName.ZZMI):
             GlobalConfig.logic_name = preset
             layout = _FakeLayout()
             menu.draw_node_add_menu(SimpleNamespace(layout=layout), context)

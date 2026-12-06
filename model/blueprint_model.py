@@ -125,7 +125,7 @@ class BluePrintModel:
 
         # Unified simplified Outline & TANGENT Recalc node (socketless).
         self.outline_tangent_nodes = []
-        if GlobalConfig.logic_name in (LogicName.GIMI, LogicName.HIMI):
+        if GlobalConfig.logic_name in (LogicName.GIMI, LogicName.HIMI, LogicName.WWMI):
             from ..blueprint.outline_tangent_policy import collect_recalc_nodes
             self.outline_tangent_nodes = collect_recalc_nodes(tree)
 

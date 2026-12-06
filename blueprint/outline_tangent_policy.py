@@ -35,6 +35,8 @@ HIMI_2_0 = himi_tangent.PRESET_2_0
 HIMI_2_0_TANGENT_ONLY = himi_tangent.PRESET_2_0_TANGENT_ONLY
 HIMI_MODES = himi_tangent.SIMPLE_PRESETS
 
+WWMI_COLOR1_OCT = "WWMI_COLOR1_OCT"
+
 DEFAULT_AUTO_MIN_SHARE = 0.5
 
 
@@ -95,7 +97,7 @@ def resolve_options(submesh_name, display_str, object_names, nodes, preset):
             },
         }
 
-    if preset not in ("GIMI", "HIMI"):
+    if preset not in ("GIMI", "HIMI", "WWMI"):
         return {}
 
     _node, row, _dups = find_row(nodes, submesh_name, display_str)
@@ -107,6 +109,12 @@ def resolve_options(submesh_name, display_str, object_names, nodes, preset):
         "display": display_str,
         "objects": [str(name) for name in (object_names or ())],
     }
+
+    if preset == "WWMI":
+        return {
+            "policy": WWMI_COLOR1_OCT,
+            "report_sink": sink,
+        }
 
     if preset == "GIMI":
         mode = getattr(row, "gimi_mode", GIMI_BODY)

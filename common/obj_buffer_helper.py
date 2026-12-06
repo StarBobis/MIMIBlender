@@ -461,16 +461,15 @@ class ObjBufferHelper:
             if d3d11_element.Format == 'R16G16B16A16_FLOAT':
                 result = result.astype(numpy.float16)
             elif d3d11_element.Format == "R16G16_UNORM":
-                # Wuthering Waves stores smooth normals in UV; WWMI converts them to R16G16_UNORM.
-                # However, there may well be a conversion issue here.
-                result = result.astype(numpy.float16)
+                # WWMI COLOR1 stores raw IEEE-754 half-float bit patterns normalized
+                # by 1/65535.0 inside FLOAT_COLOR; casting through float16 before
+                # quantizing corrupts the low bits and breaks round-trip parity.
                 result = result[:, :2]
                 result = FormatUtils.convert_2x_float32_to_r16g16_unorm(result)
             # TODO add code for octahedral-compressed normals stored as R32_UINT
 
             elif d3d11_element.Format == "R16G16_FLOAT":
-                # 
-                result = result[:, :2]
+                result = result[:, :2].astype(numpy.float16)
             elif d3d11_element.Format == D3D11Format.R8G8B8A8_UNORM:
                 result = FormatUtils.convert_4x_float32_to_r8g8b8a8_unorm(result)
 

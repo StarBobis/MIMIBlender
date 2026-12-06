@@ -139,12 +139,14 @@ class DrawIBModelWWMI:
 
         # Get the ordered list of all submeshes of the current DrawIB from the workspace
         ordered_submesh_name_list = MMTWorkSpace.get_ordered_submesh_name_list_by_drawib(self.draw_ib)
+        self.ordered_submesh_name_list = list(ordered_submesh_name_list)
 
         if self.lod_name:
             ordered_submesh_name_list = [
                 name for name in ordered_submesh_name_list
                 if name.split(".", 1)[0] == self.lod_name
             ]
+            self.ordered_submesh_name_list = list(ordered_submesh_name_list)
             # Only the export identity changes; texture matching still uses
             # the exact original submesh names stored on each draw call.
             self.draw_ib = self.source_draw_ib + "_" + self.lod_name
@@ -230,6 +232,27 @@ class DrawIBModelWWMI:
         self.resolve_named_blendindices(element_context)
         if MIMIGlobalProperties.import_merged_vgmap() == 'MERGED':
             self.export_blendremap_forward_and_reverse(element_context)
+
+        recalc_nodes = getattr(self.blueprint_model, "outline_tangent_nodes", None)
+        if recalc_nodes and "COLOR1" in self.d3d11_game_type.ElementNameD3D11ElementDict:
+            from ...utils.wwmi_outline_utils import rebuild_wwmi_color1_for_merged_mesh
+            owner_components = numpy.array([
+                component_index
+                for component_index, component in enumerate(self.merged_object.components)
+                for _ in component.objects
+            ], dtype=numpy.int32)
+            display_name_map = {m.submesh_name: m.display_str for m in self.submesh_model_list}
+            rebuilt_color1 = rebuild_wwmi_color1_for_merged_mesh(
+                mesh=element_context.mesh,
+                d3d11_game_type=self.d3d11_game_type,
+                original_data_dict=element_context.original_elementname_data_dict,
+                component_submesh_names=self.ordered_submesh_name_list,
+                owner_components=owner_components,
+                recalc_nodes=recalc_nodes,
+                display_name_map=display_name_map,
+            )
+            if rebuilt_color1 is not None:
+                element_context.final_elementname_data_dict["COLOR1"] = rebuilt_color1
 
         element_context.element_vertex_ndarray = ObjBufferHelper.convert_to_element_vertex_ndarray(
             mesh=element_context.mesh,

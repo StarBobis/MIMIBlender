@@ -67,6 +67,24 @@ class WWMIBufferBuildResult:
 
 class ExportUtils:
     @staticmethod
+    def _calc_tangents_for_export(mesh: bpy.types.Mesh) -> None:
+        use_texcoord0 = (
+            GlobalConfig.logic_name in (LogicName.WWMI, LogicName.NTEMI)
+            and "TEXCOORD.xy" in mesh.uv_layers
+        )
+        try:
+            if use_texcoord0:
+                mesh.calc_tangents(uvmap="TEXCOORD.xy")
+            else:
+                mesh.calc_tangents()
+        except RuntimeError:
+            ObjUtils.mesh_triangulate(mesh)
+            if use_texcoord0:
+                mesh.calc_tangents(uvmap="TEXCOORD.xy")
+            else:
+                mesh.calc_tangents()
+
+    @staticmethod
     def build_obj_element_context(
         d3d11_game_type: D3D11GameType,
         obj: Optional[bpy.types.Object] = None,
@@ -95,11 +113,7 @@ class ExportUtils:
             and needs_blender_tangents
             and (GlobalConfig.logic_name != LogicName.APMI or mesh.uv_layers)
         ):
-            try:
-                mesh.calc_tangents()
-            except RuntimeError:
-                ObjUtils.mesh_triangulate(mesh)
-                mesh.calc_tangents()
+            ExportUtils._calc_tangents_for_export(mesh)
 
         original_elementname_data_dict = ObjBufferHelper.parse_elementname_data_dict(
             mesh=mesh,
@@ -502,11 +516,7 @@ class ExportUtils:
 
                 mesh_eval = ObjUtils.get_mesh_evaluate_from_obj(obj=obj)
                 if len(mesh_eval.polygons) > 0:
-                    try:
-                        mesh_eval.calc_tangents()
-                    except RuntimeError:
-                        ObjUtils.mesh_triangulate(mesh_eval)
-                        mesh_eval.calc_tangents()
+                    ExportUtils._calc_tangents_for_export(mesh_eval)
 
                 element_data = ObjBufferHelper.parse_elementname_data_dict(
                     mesh=mesh_eval,

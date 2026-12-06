@@ -1073,8 +1073,8 @@ def _draw_cross_ib_entry(layout):
 
 
 def _draw_tangent_recalc_entry(layout):
-    # Only presets needing manual selection (GIMI / HIMI) expose the recalc node.
-    if GlobalConfig.logic_name in (LogicName.GIMI, LogicName.HIMI):
+    # Only presets needing manual selection (GIMI / HIMI / WWMI) expose the recalc node.
+    if GlobalConfig.logic_name in (LogicName.GIMI, LogicName.HIMI, LogicName.WWMI):
         layout.operator("node.add_node", text=tr("Outline & TANGENT Recalc"), icon='NORMALS_VERTEX').type = "MIMINode_Outline_Tangent_Recalc"
 
 

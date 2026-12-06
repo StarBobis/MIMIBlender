@@ -81,7 +81,7 @@ class MIMI_UL_OutlineTangentRows(bpy.types.UIList):
             row.prop(item, "submesh_name", text="", emboss=False)
             if GlobalConfig.logic_name == LogicName.HIMI:
                 row.prop(item, "himi_mode", text="")
-            else:
+            elif GlobalConfig.logic_name == LogicName.GIMI:
                 row.prop(item, "gimi_mode", text="")
         elif self.layout_type == 'GRID':
             layout.alignment = 'CENTER'
@@ -256,8 +256,8 @@ class MIMINode_Outline_Tangent_Recalc(MIMINodeBase):
         if LogicName.is_zzmi_family(preset):
             layout.label(text=tr("ZZMI exports with built-in MikkTSpace TANGENT; use the panel button for TEXCOORD1"), icon='INFO')
             return
-        if preset not in (LogicName.GIMI, LogicName.HIMI):
-            layout.label(text=tr("This node only applies to GIMI and HIMI presets"), icon='ERROR')
+        if preset not in (LogicName.GIMI, LogicName.HIMI, LogicName.WWMI):
+            layout.label(text=tr("This node only applies to GIMI, HIMI, and WWMI presets"), icon='ERROR')
             return
 
         layout.prop(self, "enabled", text=tr("Enable Outline & TANGENT Recalculation"))
@@ -278,21 +278,27 @@ class MIMINode_Outline_Tangent_Recalc(MIMINodeBase):
         _set_op_target(desel, self)
         desel.select = False
 
-        batch = box.row(align=True)
-        batch.label(text=tr("Set Checked:"))
-        if preset == LogicName.GIMI:
-            for mode_id, label in ((policy.GIMI_BODY, tr("Body")),
-                                   (policy.GIMI_HAIR, tr("Hair"))):
-                op = batch.operator(MIMI_OT_OutlineTangentBatchMode.bl_idname, text=label)
-                _set_op_target(op, self)
-                op.mode = mode_id
+        if preset in (LogicName.GIMI, LogicName.HIMI):
+            batch = box.row(align=True)
+            batch.label(text=tr("Set Checked:"))
+            if preset == LogicName.GIMI:
+                for mode_id, label in ((policy.GIMI_BODY, tr("Body")),
+                                       (policy.GIMI_HAIR, tr("Hair"))):
+                    op = batch.operator(MIMI_OT_OutlineTangentBatchMode.bl_idname, text=label)
+                    _set_op_target(op, self)
+                    op.mode = mode_id
+            else:
+                for mode_id, label in ((policy.HIMI_1_0, tr("1.0")),
+                                       (policy.HIMI_2_0, tr("2.0 (T+C)")),
+                                       (policy.HIMI_2_0_TANGENT_ONLY, tr("2.0 TANGENT Only"))):
+                    op = batch.operator(MIMI_OT_OutlineTangentBatchMode.bl_idname, text=label)
+                    _set_op_target(op, self)
+                    op.mode = mode_id
         else:
-            for mode_id, label in ((policy.HIMI_1_0, tr("1.0")),
-                                   (policy.HIMI_2_0, tr("2.0 (T+C)")),
-                                   (policy.HIMI_2_0_TANGENT_ONLY, tr("2.0 TANGENT Only"))):
-                op = batch.operator(MIMI_OT_OutlineTangentBatchMode.bl_idname, text=label)
-                _set_op_target(op, self)
-                op.mode = mode_id
+            box.label(
+                text=tr("Checked Submeshes recalculate WWMI COLOR1 octahedral smooth outline normals (uncheck eyes)"),
+                icon='INFO',
+            )
 
         list_row = box.row()
         list_row.template_list(MIMI_UL_OutlineTangentRows.bl_idname, "", self, "rows", self, "row_index", rows=5)
