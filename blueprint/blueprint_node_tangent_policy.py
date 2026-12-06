@@ -8,15 +8,15 @@ a borrowed outline normal in the same slot, and on Honkai: Star Rail the weight
 mode of the welded smooth normal is a property of the mesh object.  A single
 blueprint-level switch cannot express that.
 
-The default view is one dropdown per Submesh - measure, keep, always rebuild,
-or pin one measured rule - because that is all an ordinary export needs.
-Everything else sits behind the advanced panel and stays collapsed until it is
-opened.
+The default view is one dropdown per Submesh - measure and rebuild, always
+rebuild, or pin one measured rule - because that is all an ordinary export
+needs.  Everything else sits behind the advanced panel and stays collapsed
+until it is opened.
 
 The measurement decides what the data supports and the node shows what it
-decided; the rule a user picks decides which of the safe behaviours the Submesh
-follows.  A rule that does not reproduce the imported channel never replaces it
-unless the user asks for that explicitly.
+decided; the rule a user picks decides which rule the Submesh is rebuilt with.
+An export never keeps the imported channel, so the measurement can only choose
+a rule, never whether anything is written.
 
 Every string that reaches the UI goes through ``tr()`` so the node follows the
 selected language; the measurement dump stored on a row is numbers and rule ids
@@ -31,84 +31,124 @@ from . import tangent_policy as policy
 from .blueprint_node_base import MIMINodeBase
 
 
+def _policy_labels():
+    """Return the translated label and description of every rule id.
+
+    The order is not stored here: it comes from
+    :func:`tangent_policy.row_policies`, so the list the node draws and the list
+    the export path understands can never drift apart.  A callback based enum
+    list persists an integer index, which is why the order lives in one place
+    and why :func:`tangent_policy.migrate_row` exists.
+    """
+    return {
+        "AUTO": (tr("Measure And Rebuild"),
+                 tr("Score every rule against the imported channel and write the one that matches best")),
+        policy.POLICY_INHERIT: (tr("Use Blueprint Setting"),
+                                tr("Keep whatever the Generate Mod node does for this Submesh")),
+        "REBUILD": (tr("Always Rebuild"),
+                    tr("Write the best measured rule, or the default rule when nothing was measured")),
+        "PART2": (tr("Part 2 Generator"),
+                  tr("The measured newer pipeline: angle times UV area over the (position, uv) weld")),
+        "LEGACY": (tr("Legacy Generator"),
+                   tr("The measured older pipeline: unweighted, per vertex, no weld")),
+        "SMOOTH_STORED": (tr("Stored-Normal Average (Approximation)"),
+                          tr("Average of the distinct NORMAL values of a position group; for a borrowed slot")),
+        "SMOOTH_FACE": (tr("Welded Face Normal (Approximation)"),
+                        tr("Angle weighted weld of the face normals; for a borrowed slot")),
+        "SMOOTH_POLY": (tr("Source Polygon Normal (Approximation)"),
+                        tr("One unit normal per polygon Blender pairs back out of the triangles; reproduces 51.39% of the borrowed slot")),
+        "ANGLE": (tr("Corner Angle"),
+                  tr("Bitwise position weld weighted by the corner angle")),
+        "ONE": (tr("Equal Weights"),
+                tr("Bitwise position weld with one weight per incident triangle")),
+        "ANGLE_AREA": (tr("Angle Times Area"),
+                       tr("Bitwise position weld weighted by corner angle times triangle area")),
+        "UV_TANGENT": (tr("UV Tangent"),
+                       tr("Per-corner UV derivative tangent, angle weighted, orthogonalised to the normal")),
+        "COPY_NORMAL": (tr("Copy Stored Normal"),
+                        tr("The masks whose tangent is a copy of the stored normal")),
+        "SMOOTH_POLY_ONE": (tr("Source Polygon, Equal Weights (Approximation)"),
+                            tr("One unit normal per polygon Blender pairs back out of the triangles, weight one")),
+        "SMOOTH_POLY_ANGLE": (tr("Source Polygon, Interior Angle (Approximation)"),
+                              tr("The same pairing, weighted by the polygon's own interior corner angle")),
+    }
+
+
+def _policy_items(preset):
+    """Return one preset's rule dropdown in the order the export path uses."""
+    labels = _policy_labels()
+    items = []
+    for identifier in policy.row_policies(preset):
+        name, description = labels.get(identifier, (identifier, ""))
+        items.append((identifier, name, description))
+    return items
+
+
 def _himi_policy_items(self, context):
-    # A dynamic items callback keeps the dropdown in the active language.
-    # Callback based enum lists persist an integer index; keep the item order
-    # stable or old rows would silently change their meaning.  The first entry
-    # is the default a new row starts with, because a callback based list only
-    # allows an integer default.
-    return [
-        ("AUTO", tr("Measure And Keep Unless Reproduced"),
-         tr("Rebuild only when a measured rule reproduces the imported channel")),
-        (policy.POLICY_INHERIT, tr("Use Blueprint Setting"),
-         tr("Keep whatever the Generate Mod node does for this Submesh")),
-        ("KEEP", tr("Keep Imported Channel"),
-         tr("Write nothing; the imported TANGENT bytes are exported unchanged")),
-        ("REBUILD", tr("Always Rebuild"),
-         tr("Write the best measured rule, or the default rule when nothing was measured")),
-        ("PART2", tr("Part 2 Generator"),
-         tr("The measured newer pipeline: angle times UV area over the (position, uv) weld")),
-        ("LEGACY", tr("Legacy Generator"),
-         tr("The measured older pipeline: unweighted, per vertex, no weld")),
-        ("SMOOTH_STORED", tr("Stored-Normal Average (Approximation)"),
-         tr("Average of the distinct NORMAL values of a position group; for a borrowed slot")),
-        ("SMOOTH_FACE", tr("Welded Face Normal (Approximation)"),
-         tr("Angle weighted weld of the face normals; for a borrowed slot")),
-    ]
+    # A dynamic items callback keeps the dropdown in the active language, and
+    # the first entry is the default a new row starts with.
+    return _policy_items("HIMI")
 
 
 def _srmi_policy_items(self, context):
-    # See the HIMI callback for why the order matters.
-    return [
-        ("AUTO", tr("Measure And Keep Unless Reproduced"),
-         tr("Rebuild only when a measured rule reproduces the imported channel")),
-        (policy.POLICY_INHERIT, tr("Use Blueprint Setting"),
-         tr("Keep whatever the Generate Mod node does for this Submesh")),
-        ("KEEP", tr("Keep Imported Channel"),
-         tr("Write nothing; the imported TANGENT bytes are exported unchanged")),
-        ("REBUILD", tr("Always Rebuild"),
-         tr("Write the best measured rule, or the default rule when nothing was measured")),
-        ("ANGLE", tr("Corner Angle"),
-         tr("Bitwise position weld weighted by the corner angle")),
-        ("ONE", tr("Equal Weights"),
-         tr("Bitwise position weld with one weight per incident triangle")),
-        ("ANGLE_AREA", tr("Angle Times Area"),
-         tr("Bitwise position weld weighted by corner angle times triangle area")),
-        ("UV_TANGENT", tr("UV Tangent"),
-         tr("Per-corner UV derivative tangent, angle weighted, orthogonalised to the normal")),
-        ("COPY_NORMAL", tr("Copy Stored Normal"),
-         tr("The masks whose tangent is a copy of the stored normal")),
-    ]
+    return _policy_items("SRMI")
+
+
+def _w_labels():
+    """Return the translated label and description of every fourth-component rule."""
+    return {
+        "GENERATOR": (tr("Generator Handedness"),
+                      tr("Let the measured rule derive the fourth component")),
+        "HANDEDNESS": (tr("Measured Handedness"),
+                       tr("sign(dot(cross(N, T), B_uv)); agrees with the shipped channel on most vertices")),
+        "MINUS_ONE": (tr("Constant (-1)"), tr("Write -1 on every vertex")),
+        "PLUS_ONE": (tr("Constant (+1)"), tr("Write +1 on every vertex")),
+    }
+
+
+def _w_items(preset):
+    """Return one preset's fourth-component dropdown."""
+    labels = _w_labels()
+    items = []
+    for identifier in policy.w_modes(preset):
+        name, description = labels.get(identifier, (identifier, ""))
+        items.append((identifier, name, description))
+    return items
 
 
 def _himi_w_items(self, context):
-    # The two real-tangent generators derive the handedness themselves, so the
-    # first entry is what a rebuild writes unless the user says otherwise.
-    return [
-        ("GENERATOR", tr("Generator Handedness"),
-         tr("Let the measured rule derive the fourth component")),
-        ("KEEP_SOURCE", tr("Keep Source Sign"),
-         tr("Leave the imported fourth component untouched")),
-        ("MINUS_ONE", tr("Constant (-1)"),
-         tr("Write -1 on every vertex")),
-        ("PLUS_ONE", tr("Constant (+1)"),
-         tr("Write +1 on every vertex")),
-    ]
+    return _w_items("HIMI")
 
 
 def _srmi_w_items(self, context):
-    # The measured handedness rule agrees with the shipped channel on most body
-    # vertices but not on all, so the row reports the agreement it reached.
-    return [
-        ("HANDEDNESS", tr("Measured Handedness"),
-         tr("sign(dot(cross(N, T), B_uv)); agrees with the shipped channel on most vertices")),
-        ("KEEP_SOURCE", tr("Keep Source Sign"),
-         tr("Leave the imported fourth component untouched")),
-        ("MINUS_ONE", tr("Constant (-1)"),
-         tr("Write -1 on every vertex")),
-        ("PLUS_ONE", tr("Constant (+1)"),
-         tr("Write +1 on every vertex")),
-    ]
+    return _w_items("SRMI")
+
+
+def _mark_policy_layout(self, context):
+    """Record that this row's rule dropdown was written by the current list.
+
+    Blender stores an enum as an integer index, so a row that never carries
+    this marker is a row saved by a list this build no longer has.  The marker
+    is what lets :func:`tangent_policy.migrate_row` tell the two apart, and it
+    belongs to one dropdown only: re-picking the fourth component says nothing
+    about the list the rule index was saved with.  Picking a rule also clears
+    the notice that asks the user to pick one again.
+    """
+    try:
+        self.policy_layout = policy.POLICY_LAYOUT_CURRENT
+        self.policy_migrated = False
+    except Exception:
+        # A read-only stand-in (tests, adapters) simply keeps no marker.
+        pass
+
+
+def _mark_w_layout(self, context):
+    """Record that this row's fourth-component dropdown was written by the current list."""
+    try:
+        self.w_layout = policy.POLICY_LAYOUT_CURRENT
+    except Exception:
+        # A read-only stand-in (tests, adapters) simply keeps no marker.
+        pass
 
 
 def _policy_icon(policy_id):
@@ -117,8 +157,6 @@ def _policy_icon(policy_id):
         return 'QUESTION'
     if policy_id == "AUTO":
         return 'VIEWZOOM'
-    if policy_id == "KEEP":
-        return 'LOCKED'
     if policy_id == "REBUILD":
         return 'FILE_REFRESH'
     return 'NORMALS_VERTEX'
@@ -128,17 +166,31 @@ class MIMIHIMITangentRow(bpy.types.PropertyGroup):
     """One HI3 Submesh and the TANGENT rule it exports with."""
 
     submesh_name: bpy.props.StringProperty(name=tr("Submesh"), default="") # type: ignore
-    policy: bpy.props.EnumProperty(name=tr("Policy"), items=_himi_policy_items) # type: ignore
-    w_mode: bpy.props.EnumProperty(name=tr("TANGENT W"), items=_himi_w_items) # type: ignore
+    policy: bpy.props.EnumProperty(name=tr("Policy"), items=_himi_policy_items,
+                                   update=_mark_policy_layout) # type: ignore
+    w_mode: bpy.props.EnumProperty(name=tr("TANGENT W"), items=_himi_w_items,
+                                   update=_mark_w_layout) # type: ignore
+
+    # Which rule list wrote each dropdown.  Blender stores an enum as an integer
+    # index, so a dropdown without the current marker is read through a list this
+    # build no longer has and has to be re-read before it is used.  The two
+    # markers stay separate: touching one dropdown says nothing about the list the
+    # other one was saved with.
+    policy_layout: bpy.props.IntProperty(default=policy.POLICY_LAYOUT_UNKNOWN) # type: ignore
+    w_layout: bpy.props.IntProperty(default=policy.POLICY_LAYOUT_UNKNOWN) # type: ignore
+    policy_migrated: bpy.props.BoolProperty(default=False) # type: ignore
 
     # Everything below is written back by an export or by the Measure button.
     # It is a record of what the data said, never an input to the algorithm.
     measured: bpy.props.BoolProperty(default=False) # type: ignore
     established: bpy.props.BoolProperty(default=False) # type: ignore
+    # True when the rule that went out derives the other kind of vector than the
+    # slot stores, which only happens when no rule of that kind can be built.
+    kind_mismatch: bpy.props.BoolProperty(default=False) # type: ignore
     has_reference: bpy.props.BoolProperty(default=False) # type: ignore
     # True when the last export was told not to measure, so nothing was scored
-    # and the row kept the imported bytes.  It is neither a missing channel nor
-    # a channel no rule reproduces, and the hint has to say so.
+    # and the default rule was written.  It is neither a missing channel nor a
+    # channel no rule reproduces, and the hint has to say so.
     measure_skipped: bpy.props.BoolProperty(default=False) # type: ignore
     submesh_class: bpy.props.StringProperty(default="") # type: ignore
     slot: bpy.props.StringProperty(default="") # type: ignore
@@ -152,17 +204,27 @@ class MIMISRMITangentRow(bpy.types.PropertyGroup):
     """One HSR Submesh and the TANGENT rule it exports with."""
 
     submesh_name: bpy.props.StringProperty(name=tr("Submesh"), default="") # type: ignore
-    policy: bpy.props.EnumProperty(name=tr("Policy"), items=_srmi_policy_items) # type: ignore
-    w_mode: bpy.props.EnumProperty(name=tr("TANGENT W"), items=_srmi_w_items) # type: ignore
+    policy: bpy.props.EnumProperty(name=tr("Policy"), items=_srmi_policy_items,
+                                   update=_mark_policy_layout) # type: ignore
+    w_mode: bpy.props.EnumProperty(name=tr("TANGENT W"), items=_srmi_w_items,
+                                   update=_mark_w_layout) # type: ignore
+
+    # See the HI3 row for what the two layout markers are for.
+    policy_layout: bpy.props.IntProperty(default=policy.POLICY_LAYOUT_UNKNOWN) # type: ignore
+    w_layout: bpy.props.IntProperty(default=policy.POLICY_LAYOUT_UNKNOWN) # type: ignore
+    policy_migrated: bpy.props.BoolProperty(default=False) # type: ignore
 
     # Everything below is written back by an export or by the Measure button.
     # It is a record of what the data said, never an input to the algorithm.
     measured: bpy.props.BoolProperty(default=False) # type: ignore
     established: bpy.props.BoolProperty(default=False) # type: ignore
+    # True when the rule that went out derives the other kind of vector than the
+    # slot stores, which only happens when no rule of that kind can be built.
+    kind_mismatch: bpy.props.BoolProperty(default=False) # type: ignore
     has_reference: bpy.props.BoolProperty(default=False) # type: ignore
     # True when the last export was told not to measure, so nothing was scored
-    # and the row kept the imported bytes.  It is neither a missing channel nor
-    # a channel no rule reproduces, and the hint has to say so.
+    # and the default rule was written.  It is neither a missing channel nor a
+    # channel no rule reproduces, and the hint has to say so.
     measure_skipped: bpy.props.BoolProperty(default=False) # type: ignore
     submesh_class: bpy.props.StringProperty(default="") # type: ignore
     slot: bpy.props.StringProperty(default="") # type: ignore
@@ -280,8 +342,8 @@ class MIMI_OT_TangentPolicyFillRows(I18nOperator):
                 continue
             row = node.rows.add()
             row.submesh_name = submesh_name
-            # A new row starts on the safe default: rebuild only when a
-            # measured rule really reproduces the imported channel.
+            # A new row starts on the default: score the imported channel and
+            # write the rule that reproduces it best.
             row.policy = "AUTO"
             added += 1
         node.row_index = max(0, len(node.rows) - 1)
@@ -338,17 +400,13 @@ class MIMI_OT_TangentPolicyApplyRecommendations(I18nOperator):
                 # A mesh without an imported channel was never scored, so "not
                 # established" is not a statement about the data here either.
                 continue
-            if row.established:
-                # A rule reproduces this channel: follow it.  A row on AUTO
-                # already does, so only a pinned rule needs to change.
-                if row.policy not in ("AUTO", "KEEP") and row.policy != row.recommended_policy:
-                    row.policy = row.recommended_policy
-                    changed += 1
-            elif row.policy not in (policy.POLICY_INHERIT, "AUTO", "KEEP"):
-                # Nothing reproduces this channel, so a pinned rebuild would
-                # replace data the measurement does not support.  A row on AUTO
-                # already keeps the bytes and needs no change.
-                row.policy = "KEEP"
+            # An export always writes, so the only thing a recommendation can
+            # still change is which rule a pinned row follows.  AUTO and
+            # REBUILD already follow the measurement on their own.
+            if row.policy in (policy.POLICY_INHERIT, "AUTO", "REBUILD"):
+                continue
+            if row.recommended_policy and row.policy != row.recommended_policy:
+                row.policy = row.recommended_policy
                 changed += 1
         self.report({'INFO'}, tr("Applied {count} recommendation(s)").format(count=changed))
         return {'FINISHED'}
@@ -447,6 +505,11 @@ class _TangentPolicyNodeMixin:
         from .blueprint_export_helper import BlueprintExportHelper
 
         module = policy.module_for(self.preset)
+        # A row saved by another rule list stores an index this build reads as a
+        # different rule, so it is reset here: the list and the detail block then
+        # both show the rule the export will really use.
+        for stored_row in self.rows:
+            policy.migrate_row(stored_row, self.preset)
         # A stale node left in a blueprint of another preset says so instead of
         # looking like it silently does nothing.
         if GlobalConfig.logic_name != self.preset:
@@ -520,11 +583,11 @@ class _TangentPolicyNodeMixin:
         # and the recalculate-TANGENT flag no longer apply to that Submesh.
         settings.label(text=tr("A listed Submesh ignores the Generate Mod outline setting"),
                        icon='INFO')
-        # The imported bytes are a point attribute, so moving a vertex does not
-        # update them; a rebuild has to be asked for explicitly.  A shape-key
-        # buffer is built by its own path and still writes Blender tangents, so
-        # the statement only holds for the base buffer.
-        settings.label(text=tr("The imported TANGENT bytes are kept until a row rebuilds them; shape keys still write Blender tangents"),
+        # Every listed Submesh exports a generated channel, so the imported
+        # bytes only ever serve as the reference the rules are scored against.
+        # A shape-key buffer is built by its own path and follows the rule the
+        # base buffer ended up with.
+        settings.label(text=tr("Every listed Submesh exports a generated TANGENT; the imported channel is only measured"),
                        icon='INFO')
 
         actions = column.row(align=True)
@@ -547,30 +610,26 @@ class _TangentPolicyNodeMixin:
     def _draw_row_hint(self, layout, entry, module):
         """Show what the measurement said about the selected Submesh."""
         hint = layout.box()
+        if entry.policy_migrated:
+            # The row named a rule that no longer sits at the index it stored,
+            # so it was reset instead of silently exporting another rule.
+            hint.label(text=tr("The rule list changed since this row was saved; its rule was reset, so pick it again"),
+                       icon='ERROR')
         if not entry.measured:
             hint.label(text=tr("Not measured yet; press Measure Now or export once"), icon='INFO')
             return
         if entry.measure_skipped:
             # The channel is there, but measuring was switched off, so nothing
             # was scored.  Saying "no rule established" here would blame the
-            # data for a setting, so the hint says what actually happened.
-            if entry.recommended_policy == module.POLICY_KEEP:
-                hint.label(text=tr("Measuring is off, so nothing was scored and the imported channel was kept"),
-                           icon='INFO')
-            else:
-                hint.label(text=tr("Measuring is off, so nothing was scored and {policy} was written").format(
-                    policy=entry.recommended_policy), icon='INFO')
+            # data for a setting, so the hint says what actually went out.
+            hint.label(text=tr("Measuring is off, so nothing was scored and {policy} was written").format(
+                policy=entry.recommended_policy), icon='INFO')
             return
         if not entry.has_reference:
             # Nothing was scored, so this is not a statement about the data.
-            # What went out is what the row really did: a KEEP row writes
-            # nothing, and a row that wrote names the rule it really used.
-            if entry.recommended_policy == module.POLICY_KEEP:
-                hint.label(text=tr("No imported channel to measure; nothing was written"),
-                           icon='INFO')
-            else:
-                hint.label(text=tr("No imported channel to measure; {policy} was written").format(
-                    policy=entry.recommended_policy), icon='INFO')
+            # What went out is what the row really wrote.
+            hint.label(text=tr("No imported channel to measure; {policy} was written").format(
+                policy=entry.recommended_policy), icon='INFO')
             return
         # The slot family is read from the channel itself, so a Submesh that
         # stores a borrowed outline normal can say so.
@@ -580,6 +639,13 @@ class _TangentPolicyNodeMixin:
             hint.label(text=tr("This Submesh stores an outline normal, not a tangent"), icon='INFO')
         elif entry.slot:
             hint.label(text=tr("This Submesh mixes a tangent and an outline normal"), icon='INFO')
+        if entry.kind_mismatch:
+            # No rule of the kind this Submesh stores could be built on this
+            # layout, so the rule that went out derives the other kind.
+            hint.label(
+                text=tr("No rule of the kind this Submesh stores could be built, so {policy} was written").format(
+                    policy=entry.recommended_policy),
+                icon='ERROR')
         if entry.established:
             hint.label(
                 text=tr("Recommended: {policy} ({exact} of vertices exact, median {median})").format(
@@ -589,11 +655,12 @@ class _TangentPolicyNodeMixin:
                 icon='CHECKMARK')
         else:
             hint.label(
-                text=tr("No rule established: the best rule only reaches {exact}").format(
+                text=tr("No rule established: {policy} only reaches {exact}").format(
+                    policy=entry.recommended_policy,
                     exact="%.4f" % entry.recommended_exact),
                 icon='ERROR')
         # A pinned rule that the data does not support is worth a warning.
-        if entry.policy in (policy.POLICY_INHERIT, "AUTO", "KEEP", "REBUILD"):
+        if entry.policy in (policy.POLICY_INHERIT, "AUTO", "REBUILD"):
             return
         if entry.established and entry.policy != entry.recommended_policy:
             hint.label(text=tr("The pinned policy differs from the measurement"), icon='ERROR')
@@ -636,14 +703,16 @@ class MIMINode_HIMI_Tangent_Policy(_TangentPolicyNodeMixin, MIMINodeBase):
     # muted node does everywhere else in a blueprint.
     enabled: bpy.props.BoolProperty(
         name=tr("Enable Per-Submesh TANGENT Policy"), default=True) # type: ignore
-    # How much of a channel a rule has to reproduce before AUTO is willing to
-    # replace the imported bytes with it.
+    # How much of a channel a rule has to reproduce before the row reports it as
+    # established.  It no longer gates the write - every row writes - so it only
+    # decides whether the measurement is shown as supported.
     auto_min_share: bpy.props.FloatProperty(
         name=tr("Auto Minimum Share"), default=0.5,
         min=0.0, max=1.0, precision=3,
         description=tr("Share of positions a rule must reproduce before it counts as established")) # type: ignore
     # Measuring during a normal export keeps the recommendation fresh after a
-    # geometry edit; turning it off makes an export pure and silent.
+    # geometry edit; turning it off makes an export write the default rule
+    # without scoring anything.
     measure_on_export: bpy.props.BoolProperty(
         name=tr("Measure On Every Export"), default=True,
         description=tr("Score the rules against the imported channel during export")) # type: ignore
@@ -667,14 +736,16 @@ class MIMINode_SRMI_Tangent_Policy(_TangentPolicyNodeMixin, MIMINodeBase):
     # muted node does everywhere else in a blueprint.
     enabled: bpy.props.BoolProperty(
         name=tr("Enable Per-Submesh TANGENT Policy"), default=True) # type: ignore
-    # How much of a channel a rule has to reproduce before AUTO is willing to
-    # replace the imported bytes with it.
+    # How much of a channel a rule has to reproduce before the row reports it as
+    # established.  It no longer gates the write - every row writes - so it only
+    # decides whether the measurement is shown as supported.
     auto_min_share: bpy.props.FloatProperty(
         name=tr("Auto Minimum Share"), default=0.5,
         min=0.0, max=1.0, precision=3,
         description=tr("Share of positions a rule must reproduce before it counts as established")) # type: ignore
     # Measuring during a normal export keeps the recommendation fresh after a
-    # geometry edit; turning it off makes an export pure and silent.
+    # geometry edit; turning it off makes an export write the default rule
+    # without scoring anything.
     measure_on_export: bpy.props.BoolProperty(
         name=tr("Measure On Every Export"), default=True,
         description=tr("Score the rules against the imported channel during export")) # type: ignore

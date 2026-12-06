@@ -313,41 +313,48 @@ class ExportUtils:
                 # the base. Keep fixed COLOR/UV outline streams out of this path.
                 options = outline_options or {}
                 from ..utils import tangent_weld
-                # A row of the HI3 or HSR node owns TANGENT whatever the
-                # blueprint-level mode says, so it is tested before the MODERN
-                # branch: that branch would rebuild the morph with the base
-                # options, which scores a Blender tangent as if it were the
-                # shipped channel and overwrites the report the node shows.
-                game_module = None
-                if GlobalConfig.logic_name in (LogicName.HIMI, LogicName.SRMI):
-                    from ..utils import himi_tangent, srmi_tangent
-                    game_module = himi_tangent if GlobalConfig.logic_name == LogicName.HIMI else srmi_tangent
-                exact = (GlobalConfig.logic_name == LogicName.GIMI
-                         and tangent_weld.is_exact_policy(options.get('policy')))
-                if (game_module is not None and outline_indices is not None
-                        and options.get('policy') in game_module.POLICIES):
-                    from .outline_utils import game_options_for_shape_key, rebuild_outline_for_options
-                    result = shape_key_buffer_dict[shapekey_name]
-                    # A morph has no channel of its own, so it follows the rule
-                    # the base buffer ended up with.
-                    morph_options = game_options_for_shape_key(options, GlobalConfig.logic_name)
-                    if base_element_vertex_ndarray is not None:
-                        # Row-aligned with the morph buffer by construction: the
-                        # game presets always take the unified path, so both are
-                        # built from the same exported vertex order.
-                        morph_options['uv_source'] = base_element_vertex_ndarray[indices_map]
-                    result.element_vertex_ndarray = rebuild_outline_for_options(
-                        result.element_vertex_ndarray, outline_indices, GlobalConfig.logic_name, morph_options)
-                elif ((options.get('mode') == 'MODERN' or exact) and outline_indices is not None
-                        and (GlobalConfig.logic_name in (LogicName.GIMI, LogicName.SRMI)
-                             or GlobalConfig.logic_name == LogicName.HIMI and options.get('himi_target') != 'COLOR')):
-                    from .outline_utils import exact_options_for_shape_key, rebuild_outline_for_options
-                    result = shape_key_buffer_dict[shapekey_name]
-                    # A morph has no stored channel of its own, so an AUTO row
-                    # reuses the family the base buffer ended up with.
-                    morph_options = exact_options_for_shape_key(options) if exact else options
-                    result.element_vertex_ndarray = rebuild_outline_for_options(
-                        result.element_vertex_ndarray, outline_indices, GlobalConfig.logic_name, morph_options)
+                # Position-category tangent morphs must reuse the family resolved
+                # on the base buffer without touching COLOR.
+                if options.get('mode') != 'OFF' and outline_indices is not None:
+                    exact = (GlobalConfig.logic_name == LogicName.GIMI
+                             and tangent_weld.is_exact_policy(options.get('policy')))
+                    if GlobalConfig.logic_name == LogicName.HIMI:
+                        from ..utils import himi_tangent
+                        if options.get('policy') in (himi_tangent.POLICIES + himi_tangent.SIMPLE_PRESETS):
+                            from .outline_utils import game_options_for_shape_key, rebuild_outline_for_options
+                            result = shape_key_buffer_dict[shapekey_name]
+                            morph_options = game_options_for_shape_key(options, GlobalConfig.logic_name)
+                            if base_element_vertex_ndarray is not None:
+                                morph_options['uv_source'] = base_element_vertex_ndarray[indices_map]
+                            result.element_vertex_ndarray = rebuild_outline_for_options(
+                                result.element_vertex_ndarray, outline_indices, GlobalConfig.logic_name, morph_options)
+                    elif GlobalConfig.logic_name == LogicName.SRMI:
+                        from ..utils import srmi_tangent
+                        from .outline_utils import (game_options_for_shape_key,
+                                                    rebuild_outline_for_options,
+                                                    validate_game_tangent_layout)
+                        result = shape_key_buffer_dict[shapekey_name]
+                        base_opt = dict(options)
+                        if base_opt.get('policy') not in srmi_tangent.POLICIES:
+                            base_opt['policy'] = srmi_tangent.POLICY_AUTO
+                        base_opt.setdefault('w_mode', srmi_tangent.W_HANDEDNESS)
+                        morph_options = game_options_for_shape_key(base_opt, GlobalConfig.logic_name)
+                        if base_element_vertex_ndarray is not None:
+                            morph_options['uv_source'] = base_element_vertex_ndarray[indices_map]
+                        try:
+                            validate_game_tangent_layout(
+                                result.element_vertex_ndarray.dtype, GlobalConfig.logic_name, morph_options)
+                        except ValueError:
+                            pass
+                        else:
+                            result.element_vertex_ndarray = rebuild_outline_for_options(
+                                result.element_vertex_ndarray, outline_indices, GlobalConfig.logic_name, morph_options)
+                    elif exact:
+                        from .outline_utils import exact_options_for_shape_key, rebuild_outline_for_options
+                        result = shape_key_buffer_dict[shapekey_name]
+                        morph_options = exact_options_for_shape_key(options)
+                        result.element_vertex_ndarray = rebuild_outline_for_options(
+                            result.element_vertex_ndarray, outline_indices, GlobalConfig.logic_name, morph_options)
         finally:
             ShapeKeyUtils.reset_all_shapekey_values(obj)
             TimerUtils.End(f"Processing {len(shape_keys)} ShapeKeys for {obj.name}")

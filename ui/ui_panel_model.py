@@ -578,46 +578,6 @@ class WWMI_ApplyModifierForObjectWithShapeKeysOperator(I18nOperator):
         return context.window_manager.invoke_props_dialog(self)
     
 
-class RecalculateTANGENTWithVectorNormalizedNormal(I18nOperator):
-    bl_idname = "mimi.recalculate_tangent_arithmetic_average_normal"
-    bl_options = {'REGISTER', 'UNDO'}
-    bl_label = "Recalculate TANGENT with Vector-Sum Normalization"
-    bl_description = "Approximate outline-repair algorithm that can reach 99% outline similarity; suited to the older characters of GI, HSR, ZZZ and pre-2.0 HI3" 
-    def execute(self, context):
-        for obj in bpy.context.selected_objects:
-            if obj.type == "MESH":
-                if obj.get("3DMigoto:RecalculateTANGENT",False):
-                    obj["3DMigoto:RecalculateTANGENT"] = not obj["3DMigoto:RecalculateTANGENT"]
-                else:
-                    obj["3DMigoto:RecalculateTANGENT"] = True
-                self.report({'INFO'}, tr("Recalculate TANGENT set to: ") + str(obj["3DMigoto:RecalculateTANGENT"]))
-        return {'FINISHED'}
-
-
-class RecalculateCOLORWithVectorNormalizedNormal(I18nOperator):
-    bl_idname = "mimi.recalculate_color_arithmetic_average_normal"
-    bl_options = {'REGISTER', 'UNDO'}
-    bl_label = "Recalculate COLOR with Arithmetic-Average Normalization"
-    bl_description = "Approximate outline-repair algorithm that can reach 99% outline similarity; suited only to the new characters of HI3 2.0" 
-
-    @classmethod
-    def poll(cls, context):
-        # The context menu and F3 can run before the workspace panel has drawn.
-        GlobalConfig.read_from_main_json()
-        return GlobalConfig.logic_name == LogicName.HIMI
-
-    def execute(self, context):
-        for obj in bpy.context.selected_objects:
-            if obj.type == "MESH":
-                if obj.get("3DMigoto:RecalculateCOLOR",False):
-                    obj["3DMigoto:RecalculateCOLOR"] = not obj["3DMigoto:RecalculateCOLOR"]
-                else:
-                    obj["3DMigoto:RecalculateCOLOR"] = True
-                self.report({'INFO'}, tr("Recalculate COLOR set to: ") + str(obj["3DMigoto:RecalculateCOLOR"]))
-        return {'FINISHED'}
-    
-
-
 class RenameAmatureFromGame(I18nOperator):
     bl_idname = "mimi.rename_amature_from_game"
     bl_options = {'REGISTER', 'UNDO'}
@@ -1061,11 +1021,6 @@ class MIMIPanelModelProcess(bpy.types.Panel):
         layout.operator(ApplySkeletonSidecarOperator.bl_idname, text=tr(ApplySkeletonSidecarOperator.bl_label))
         layout.separator()
         
-        layout.operator(RecalculateTANGENTWithVectorNormalizedNormal.bl_idname, text=tr(RecalculateTANGENTWithVectorNormalizedNormal.bl_label))
-        if RecalculateCOLORWithVectorNormalizedNormal.poll(context):
-            layout.operator(RecalculateCOLORWithVectorNormalizedNormal.bl_idname, text=tr(RecalculateCOLORWithVectorNormalizedNormal.bl_label))
-        layout.separator()
-        
         layout.operator(ModelSplitByLoosePart.bl_idname, text=tr(ModelSplitByLoosePart.bl_label))
         layout.operator(SplitMeshByCommonVertexGroup.bl_idname, text=tr(SplitMeshByCommonVertexGroup.bl_label))
         layout.operator(ModelSplitByVertexGroup.bl_idname, text=tr(ModelSplitByVertexGroup.bl_label))
@@ -1123,11 +1078,6 @@ class MIMICatterRightClickMenu(bpy.types.Menu):
         layout.operator(GenerateZZMITexcoord1Operator.bl_idname, text=tr(GenerateZZMITexcoord1Operator.bl_label))
         
         layout.operator(RenameAmatureFromGame.bl_idname, text=tr(RenameAmatureFromGame.bl_label))
-        layout.separator()
-        layout.operator(RecalculateTANGENTWithVectorNormalizedNormal.bl_idname, text=tr(RecalculateTANGENTWithVectorNormalizedNormal.bl_label))
-        if RecalculateCOLORWithVectorNormalizedNormal.poll(context):
-            layout.operator(RecalculateCOLORWithVectorNormalizedNormal.bl_idname, text=tr(RecalculateCOLORWithVectorNormalizedNormal.bl_label))
-        
 
 
 def menu_func_migoto_right_click(self, context):
@@ -1146,8 +1096,6 @@ def register():
     bpy.utils.register_class(SplitMeshByCommonVertexGroup)
     bpy.utils.register_class(SplitMeshByEachVertexGroup)
     bpy.utils.register_class(SplitMeshByEachVertexGroupCluster)
-    bpy.utils.register_class(RecalculateTANGENTWithVectorNormalizedNormal)
-    bpy.utils.register_class(RecalculateCOLORWithVectorNormalizedNormal)
     bpy.utils.register_class(WWMI_ApplyModifierForObjectWithShapeKeysOperator)
     bpy.utils.register_class(SmoothNormalSaveToUV)
     bpy.utils.register_class(GenerateZZMITexcoord1Operator)
@@ -1202,8 +1150,6 @@ def unregister():
     bpy.utils.unregister_class(GenerateZZMITexcoord1Operator)
     bpy.utils.unregister_class(SmoothNormalSaveToUV)
     bpy.utils.unregister_class(WWMI_ApplyModifierForObjectWithShapeKeysOperator)
-    bpy.utils.unregister_class(RecalculateCOLORWithVectorNormalizedNormal)
-    bpy.utils.unregister_class(RecalculateTANGENTWithVectorNormalizedNormal)
     bpy.utils.unregister_class(SplitMeshByEachVertexGroup)
     bpy.utils.unregister_class(SplitMeshByEachVertexGroupCluster)
     bpy.utils.unregister_class(SplitMeshByCommonVertexGroup)

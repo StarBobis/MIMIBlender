@@ -406,8 +406,6 @@ class MeshCreateHelper:
 
     @staticmethod
     def set_import_attributes(obj, gametypename:str):
-        obj["3DMigoto:RecalculateTANGENT"] = False
-        obj["3DMigoto:RecalculateCOLOR"] = False
         obj['3DMigoto:GameTypeName'] = gametypename
 
     @staticmethod

@@ -633,22 +633,19 @@ class ExactRebuildTests(unittest.TestCase):
         expected = tangent_weld.welded_directions(POSITIONS, TRIANGLES, weights='equal')
         numpy.testing.assert_allclose(result['TANGENT'][USED, :3], expected[USED], atol=1e-6)
 
-    def test_auto_keeps_the_imported_bytes_when_nothing_reproduces_them(self):
-        # A channel no rule explains may be a real tangent or the result of a
-        # geometry edit; either way AUTO must not overwrite it.
+    def test_auto_force_recalculates_even_when_nothing_matches_threshold(self):
+        # Checked rows force-recalculate using the best match or default 'angle'.
         vb = fan_buffer()
-        original = vb.tobytes()
         sink = {}
         result = rebuild_outline_exact(
             vb, TRIANGLES.reshape(-1), 'GIMI',
             dict(policy=tangent_weld.POLICY_AUTO, reference=True, report_sink=sink))
-        # The default channel is a real tangent, so no weld family reaches it
-        # and the imported bytes must survive untouched.
-        self.assertEqual(sink['policy_used'], tangent_weld.POLICY_KEEP)
+        self.assertEqual(sink['policy_used'], tangent_weld.WEIGHTS[0])
         self.assertFalse(sink['established'])
-        self.assertFalse(sink['written'])
+        self.assertTrue(sink['written'])
         self.assertLess(sink['best']['exact'], policy.DEFAULT_AUTO_MIN_SHARE)
-        self.assertEqual(result.tobytes(), original)
+        expected = tangent_weld.welded_directions(POSITIONS, TRIANGLES, weights='angle')
+        numpy.testing.assert_allclose(result['TANGENT'][USED, :3], expected[USED], atol=1e-6)
 
     def test_auto_without_a_reference_falls_back_to_the_default_family(self):
         # A mesh built or edited in Blender has no shipped channel to score, so
@@ -666,22 +663,19 @@ class ExactRebuildTests(unittest.TestCase):
         expected = tangent_weld.welded_directions(POSITIONS, TRIANGLES, weights='angle')
         numpy.testing.assert_allclose(result['TANGENT'][USED, :3], expected[USED], atol=1e-6)
 
-    def test_the_hair_preset_keeps_the_imported_channel(self):
-        # Hair is the part whose shipped channel the welded families reproduce
-        # least, so the preset keeps the imported bytes even when a rule would
-        # reproduce them; the measurement still runs so the row can say so.
+    def test_the_hair_preset_force_recalculates_when_checked(self):
+        # Checked hair rows force-recalculate using the best match (or 'angle').
         vb = fan_buffer(stored=generated_channel('equal'))
-        original = vb.tobytes()
         sink = {}
         result = rebuild_outline_exact(
             vb, TRIANGLES.reshape(-1), 'GIMI',
             dict(policy=tangent_weld.POLICY_HAIR, reference=True, report_sink=sink))
-        self.assertEqual(sink['policy_used'], tangent_weld.POLICY_KEEP)
-        self.assertFalse(sink['written'])
-        # The measurement ran, so the node can tell the user a rule exists.
+        self.assertIn(sink['policy_used'], ('equal', 'angle_area'))
+        self.assertTrue(sink['written'])
         self.assertTrue(sink['established'])
         self.assertEqual(sink['best']['exact'], 1.0)
-        self.assertEqual(result.tobytes(), original)
+        expected = tangent_weld.welded_directions(POSITIONS, TRIANGLES, weights='equal')
+        numpy.testing.assert_allclose(result['TANGENT'][USED, :3], expected[USED], atol=1e-6)
 
     def test_the_hair_preset_writes_the_default_family_without_a_reference(self):
         # Without an imported channel there is nothing to keep, so the hair
@@ -696,19 +690,16 @@ class ExactRebuildTests(unittest.TestCase):
         expected = tangent_weld.welded_directions(POSITIONS, TRIANGLES, weights='angle')
         numpy.testing.assert_allclose(result['TANGENT'][USED, :3], expected[USED], atol=1e-6)
 
-    def test_auto_can_pick_the_stored_normal_family(self):
-        # A channel welded from the stored NORMAL is one of the measured
-        # populations, so AUTO has to be able to select it.
+    def test_hair_preset_can_pick_the_stored_normal_family(self):
+        # A channel welded from the stored NORMAL is a hair-preset candidate,
+        # while BODY excludes stored_normal from AUTO scoring.
         stored = tangent_weld.welded_directions(
             POSITIONS, TRIANGLES, weights='equal', stored_normals=POSITIONS * 0 + [0.0, 0.0, 1.0])
         vb = fan_buffer(stored=stored.astype(numpy.float32))
         sink = {}
         result = rebuild_outline_exact(
             vb, TRIANGLES.reshape(-1), 'GIMI',
-            dict(policy=tangent_weld.POLICY_AUTO, reference=True, report_sink=sink))
-        # Every family reproduces this fixture's all-+Z normals, so the winner
-        # is whichever the tie-break prefers; the point is that the write path
-        # of a non-default family works after AUTO resolved it.
+            dict(policy=tangent_weld.POLICY_HAIR, reference=True, report_sink=sink))
         self.assertTrue(sink['established'])
         self.assertTrue(sink['written'])
         self.assertEqual(sink['policy_used'], sink['best']['policy'])
@@ -720,19 +711,18 @@ class ExactRebuildTests(unittest.TestCase):
         channel = generated_channel('equal')
         channel[1] = (1.0, 0.0, 0.0)
         vb = fan_buffer(stored=channel)
-        original = vb.tobytes()
         sink = {}
         result = rebuild_outline_exact(
             vb, TRIANGLES.reshape(-1), 'GIMI',
             dict(policy=tangent_weld.POLICY_AUTO, reference=True,
                  auto_min_share=0.9, report_sink=sink))
-        # Below the required share nothing is claimed, so the imported bytes
-        # survive instead of being replaced by a rule the data only partly
-        # supports.
-        self.assertEqual(sink['policy_used'], tangent_weld.POLICY_KEEP)
+        # Below threshold: falls back to default 'angle' and still writes.
+        self.assertEqual(sink['policy_used'], tangent_weld.WEIGHTS[0])
         self.assertFalse(sink['established'])
+        self.assertTrue(sink['written'])
         self.assertAlmostEqual(sink['best']['exact'], 5.0 / 6.0, places=6)
-        self.assertEqual(result.tobytes(), original)
+        expected = tangent_weld.welded_directions(POSITIONS, TRIANGLES, weights='angle')
+        numpy.testing.assert_allclose(result['TANGENT'][USED, :3], expected[USED], atol=1e-6)
         # The same channel is established once the threshold admits it.
         sink = {}
         rebuild_outline_exact(
@@ -932,19 +922,15 @@ class BufferDispatchTests(unittest.TestCase):
         expected = tangent_weld.welded_directions(POSITIONS, TRIANGLES, weights='equal')
         numpy.testing.assert_allclose(result['TANGENT'][USED, :3], expected[USED], atol=1e-6)
 
-    def test_exact_policy_still_honours_the_legacy_color_recalculation(self):
-        # Only TANGENT is owned by the policy; COLOR keeps the legacy global
-        # and per-object behaviour so enabling it still works on these rows.
+    def test_exact_policy_preserves_color_bytes_without_legacy_flag(self):
+        # Legacy per-object COLOR recalculation was removed; COLOR is left intact.
         game = game_type(with_color=True)
-        self.obj['3DMigoto:RecalculateCOLOR'] = True
         vb = fan_buffer()
         result = ObjBufferHelper.apply_outline_policy(
             self.obj, vb, TRIANGLES.reshape(-1), game, DTYPE, dict(policy='angle'))
         expected = tangent_weld.welded_directions(POSITIONS, TRIANGLES, weights='angle')
         numpy.testing.assert_allclose(result['TANGENT'][USED, :3], expected[USED], atol=1e-6)
-        self.assertFalse(numpy.array_equal(result['COLOR'], vb['COLOR']))
-        # The alpha channel survives the legacy colour pass.
-        numpy.testing.assert_array_equal(result['COLOR'][:, 3], vb['COLOR'][:, 3])
+        self.assertEqual(result['COLOR'].tobytes(), vb['COLOR'].tobytes())
 
     def test_a_non_gimi_preset_never_reaches_the_exact_branch(self):
         # A row left over in a blueprint of another preset must be ignored, so

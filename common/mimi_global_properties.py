@@ -110,18 +110,6 @@ class MIMIGlobalProperties(bpy.types.PropertyGroup):
         default=True,
     ) # type: ignore
 
-    recalculate_tangent: bpy.props.BoolProperty(
-        name=tr("Store Vector-Normalized Normals into TANGENT (Global)"),
-        description=tr("Recomputes the TANGENT of all models using vector-sum normalization. When enabled, you cannot precisely control whether a specific model is processed; it is the lazy option. When unchecked, the option marked in the right-click menu is used by default.\nUses:\n1. Generally used to fix outline lines on GI, HI3 1.0 and HSR characters.\n2. Used to fix black patches on models caused by incorrect TANGENT values; thin HSR skirts may show this problem, for example."),
-        default=False,
-    ) # type: ignore
-
-    recalculate_color: bpy.props.BoolProperty(
-        name=tr("Store Arithmetic-Mean-Normalized Normals into COLOR (Global)"),
-        description=tr("Recomputes the COLOR of all models using arithmetic-mean normalization. When enabled, you cannot precisely control whether a specific model is processed; it is the lazy option. When unchecked, the option marked in the right-click menu is used by default. Only used to fix outline lines on HI3 2.0 characters"),
-        default=False,
-    ) # type: ignore
-
     use_specific_generate_mod_folder_path: bpy.props.BoolProperty(
         name=tr("Generate Mod to Specified Folder"),
         description=tr("When enabled, the Mod is generated into the folder you specified"),
@@ -277,14 +265,6 @@ class MIMIGlobalProperties(bpy.types.PropertyGroup):
     def forbid_auto_texture_ini(cls) -> bool:
         """The old auto-texture pipeline has been removed. This method is kept only as a compatibility shim and always returns False."""
         return False
-
-    @classmethod
-    def recalculate_tangent(cls):
-        return cls._instance().recalculate_tangent
-
-    @classmethod
-    def recalculate_color(cls):
-        return cls._instance().recalculate_color
 
     @classmethod
     def use_specific_generate_mod_folder_path(cls):

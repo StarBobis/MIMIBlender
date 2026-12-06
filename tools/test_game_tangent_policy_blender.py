@@ -32,6 +32,7 @@ addon = importlib.import_module(ROOT.name)
 addon.register()
 
 from MIMIBlender.blueprint import blueprint_node_menu as menu
+from MIMIBlender.blueprint import blueprint_node_tangent_policy
 from MIMIBlender.blueprint import tangent_policy as policy
 from MIMIBlender.blueprint.blueprint_node_base import MIMIBlueprintTree
 from MIMIBlender.blueprint.blueprint_node_tangent_policy import MIMI_UL_TangentPolicyRows
@@ -39,7 +40,7 @@ from MIMIBlender.common.global_config import GlobalConfig, LogicName
 from MIMIBlender.common.obj_buffer_helper import ObjBufferHelper
 from MIMIBlender.common.raw_vertex_attributes import (RAW_TANGENT_ATTRIBUTE_PREFIX,
                                                       load_raw_bytes, store_raw_bytes)
-from MIMIBlender.utils import himi_tangent, outline_utils, srmi_tangent
+from MIMIBlender.utils import himi_tangent, himi_tangent_poly, outline_utils, srmi_tangent
 from MIMIBlender.utils.outline_utils import (game_options_for_shape_key,
                                              game_tangent_uv_field,
                                              game_tangent_uv_readable,
@@ -312,7 +313,7 @@ class PolicyNodeTests(unittest.TestCase):
 
     def test_node_defaults_and_every_policy_value(self):
         # The defaults are the safe ones: measuring on export, and a share that
-        # a candidate must reach before AUTO is willing to write.
+        # a candidate must reach before the row calls it established.
         for preset in PRESETS:
             node = self._node(preset)
             module = module_for(preset)
@@ -334,35 +335,145 @@ class PolicyNodeTests(unittest.TestCase):
             for value in policy.w_modes(preset):
                 row.w_mode = value
                 self.assertEqual(row.w_mode, value)
+            # The two modes that copied the imported channel are gone from both
+            # lists, and the dropdowns really refuse them.
+            self.assertNotIn(module.POLICY_KEEP, policy.row_policies(preset))
+            self.assertNotIn(module.W_KEEP_SOURCE, policy.w_modes(preset))
+            with self.assertRaises(TypeError):
+                row.policy = module.POLICY_KEEP
+            with self.assertRaises(TypeError):
+                row.w_mode = module.W_KEEP_SOURCE
 
-    def test_the_add_menu_entry_is_drawn_for_every_preset(self):
-        # The user asked for the TANGENT entries to be visible whatever preset
-        # is active, so the entry is drawn for presets that own no TANGENT node
-        # at all as well.
-        for preset in (LogicName.GIMI, LogicName.HIMI, LogicName.SRMI,
-                       LogicName.ZZMI, LogicName.WWMI):
+    def test_the_dropdowns_are_the_lists_the_export_path_uses(self):
+        # The node draws its dropdowns from these callbacks while the export
+        # path reads row_policies()/w_modes().  A hand-copied list that drifted
+        # would make a row mean another rule than the one it shows, and the
+        # stored integer index would move with it.
+        for preset, policy_items, w_items in (
+                ('HIMI', blueprint_node_tangent_policy._himi_policy_items,
+                 blueprint_node_tangent_policy._himi_w_items),
+                ('SRMI', blueprint_node_tangent_policy._srmi_policy_items,
+                 blueprint_node_tangent_policy._srmi_w_items)):
+            self.assertEqual([entry[0] for entry in policy_items(None, None)],
+                             list(policy.row_policies(preset)))
+            self.assertEqual([entry[0] for entry in w_items(None, None)],
+                             list(policy.w_modes(preset)))
+            # Every drawn entry carries a label and a description, so a rule the
+            # list gained later cannot show up as a bare identifier.
+            for entry in policy_items(None, None) + w_items(None, None):
+                self.assertTrue(entry[1] and entry[2], entry)
+
+    def test_a_row_saved_with_another_rule_list_is_read_through_the_old_list(self):
+        # Blender persists a callback enum as an integer index, so a row written
+        # before an entry was removed names another rule today.  The index is read
+        # through the list this build replaced: a rule that still exists is written
+        # back as itself, and only a rule the build removed falls back to the
+        # measuring policy and says so.
+        for preset in PRESETS:
+            module = module_for(preset)
+            node = self._node(preset)
+            legacy = policy.legacy_row_policies(preset)
+            current = policy.row_policies(preset)
+            for index, name in enumerate(legacy):
+                row = node.rows.add()
+                row['policy'] = index
+                row['policy_layout'] = policy.POLICY_LAYOUT_UNKNOWN
+                row['w_layout'] = policy.POLICY_LAYOUT_UNKNOWN
+                if name in current:
+                    self.assertFalse(policy.migrate_row(row, preset), name)
+                    self.assertEqual(row.policy, name)
+                    self.assertFalse(row.policy_migrated)
+                else:
+                    # KEEP is the one rule this build removed.
+                    self.assertEqual(name, module.POLICY_KEEP)
+                    self.assertTrue(policy.migrate_row(row, preset))
+                    self.assertEqual(row.policy, module.POLICY_AUTO)
+                    self.assertTrue(row.policy_migrated)
+                self.assertEqual(row.policy_layout, policy.POLICY_LAYOUT_CURRENT)
+                # The reset happens once; the second pass has nothing left to do.
+                self.assertFalse(policy.migrate_row(row, preset))
+
+            # The fourth component had its own list, and KEEP_SOURCE sat second,
+            # so every mode behind it moved down by one.
+            legacy_w = policy.legacy_w_modes(preset)
+            current_w = policy.w_modes(preset)
+            for index, name in enumerate(legacy_w):
+                row = node.rows.add()
+                row['w_mode'] = index
+                row['policy_layout'] = policy.POLICY_LAYOUT_UNKNOWN
+                row['w_layout'] = policy.POLICY_LAYOUT_UNKNOWN
+                if name in current_w:
+                    self.assertFalse(policy.migrate_row(row, preset), name)
+                    self.assertEqual(row.w_mode, name)
+                else:
+                    self.assertEqual(name, module.W_KEEP_SOURCE)
+                    self.assertTrue(policy.migrate_row(row, preset))
+                    self.assertEqual(row.w_mode, module.W_MODES[0])
+                    self.assertTrue(row.policy_migrated)
+                self.assertEqual(row.w_layout, policy.POLICY_LAYOUT_CURRENT)
+
+            # Touching one dropdown must not claim that the other one was written
+            # by the current list: a row whose rule index is still stale has to be
+            # re-read even after its fourth component was re-picked.
+            stale = node.rows.add()
+            stale['policy'] = 3
+            stale['policy_layout'] = policy.POLICY_LAYOUT_UNKNOWN
+            stale['w_layout'] = policy.POLICY_LAYOUT_UNKNOWN
+            stale.w_mode = module.W_MODES[-1]
+            self.assertEqual(stale.policy_layout, policy.POLICY_LAYOUT_UNKNOWN)
+            self.assertEqual(stale.w_layout, policy.POLICY_LAYOUT_CURRENT)
+            self.assertFalse(policy.migrate_row(stale, preset))
+            self.assertEqual(stale.policy, module.POLICY_REBUILD)
+
+            # A row written by the build that still had KEEP carries the older
+            # marker value, and it has to be read through the old list too.
+            older = node.rows.add()
+            older['policy'] = 4
+            older['policy_layout'] = policy.POLICY_LAYOUT_LEGACY
+            older['w_layout'] = policy.POLICY_LAYOUT_LEGACY
+            self.assertFalse(policy.migrate_row(older, preset))
+            self.assertEqual(older.policy, legacy[4])
+            self.assertFalse(older.policy_migrated)
+            self.assertEqual(older.policy_layout, policy.POLICY_LAYOUT_CURRENT)
+
+            # Picking a rule clears the notice that asked for one.
+            reset = node.rows.add()
+            reset['policy'] = 2
+            reset['policy_layout'] = policy.POLICY_LAYOUT_UNKNOWN
+            self.assertTrue(policy.migrate_row(reset, preset))
+            self.assertTrue(reset.policy_migrated)
+            reset.policy = module.POLICY_REBUILD
+            self.assertFalse(reset.policy_migrated)
+
+            # A row that stored the first entry is AUTO under every list this
+            # add-on ever had, so it only gains the marker.
+            fresh = node.rows.add()
+            fresh['policy_layout'] = policy.POLICY_LAYOUT_UNKNOWN
+            self.assertFalse(policy.migrate_row(fresh, preset))
+            self.assertFalse(fresh.policy_migrated)
+            self.assertEqual(fresh.policy, module.POLICY_AUTO)
+
+            # A row the node itself wrote keeps its rule.
+            picked = node.rows.add()
+            picked.policy = module.FAMILIES[-1]
+            self.assertFalse(policy.migrate_row(picked, preset))
+            self.assertEqual(picked.policy, module.FAMILIES[-1])
+
+    def test_the_add_menu_entry_draws_simplified_node_only_for_gimi_and_himi(self):
+        for preset in (LogicName.GIMI, LogicName.HIMI):
             GlobalConfig.logic_name = preset
             layout = _FakeLayout()
             menu._draw_tangent_recalc_entry(layout)
-            self.assertIn(('menu', 'MIMI_MT_tangent_recalc'), layout.calls)
-        # The submenu itself lists all three nodes, in one place.
-        layout = _FakeLayout()
-        menu.MIMIMT_TangentRecalcMenu.draw(SimpleNamespace(layout=layout), bpy.context)
-        added = [entry.assigned.get('type') for entry in layout.entries]
-        self.assertEqual(added, ['MIMINode_GIMI_Tangent_Policy',
-                                 'MIMINode_HIMI_Tangent_Policy',
-                                 'MIMINode_SRMI_Tangent_Policy'])
-        # Every listed type is a registered node, so Add really creates it.
-        # bpy.types does not expose these classes by idname, so the check is
-        # that a blueprint tree accepts the type the menu entry asks for.
-        for node_id in added:
-            self.assertIsNotNone(self.tree.nodes.new(node_id))
+            added = [entry.assigned.get('type') for entry in layout.entries]
+            self.assertEqual(added, ['MIMINode_Outline_Tangent_Recalc'])
+        for preset in (LogicName.SRMI, LogicName.ZZMI, LogicName.WWMI):
+            GlobalConfig.logic_name = preset
+            layout = _FakeLayout()
+            menu._draw_tangent_recalc_entry(layout)
+            self.assertEqual(layout.entries, [])
+        self.assertIsNotNone(self.tree.nodes.new('MIMINode_Outline_Tangent_Recalc'))
 
-    def test_the_real_add_menu_draws_the_submenu_for_every_preset(self):
-        # The helper above is not the entry point: a call removed from
-        # draw_node_add_menu would leave every other case green while the
-        # submenu disappears from the Add menu, so the real function is called
-        # against a node editor space of the startup file.
+    def test_the_real_add_menu_draws_simplified_node_entry(self):
         space = None
         for screen in bpy.data.screens:
             for area in screen.areas:
@@ -377,12 +488,18 @@ class PolicyNodeTests(unittest.TestCase):
         self.addCleanup(setattr, space, 'tree_type', previous_tree_type)
         space.tree_type = 'MIMIBlueprintTreeType'
         context = SimpleNamespace(space_data=space)
-        for preset in (LogicName.GIMI, LogicName.HIMI, LogicName.SRMI,
-                       LogicName.ZZMI, LogicName.WWMI):
+        for preset in (LogicName.GIMI, LogicName.HIMI):
             GlobalConfig.logic_name = preset
             layout = _FakeLayout()
             menu.draw_node_add_menu(SimpleNamespace(layout=layout), context)
-            self.assertIn(('menu', 'MIMI_MT_tangent_recalc'), layout.calls)
+            added = [entry.assigned.get('type') for entry in layout.entries]
+            self.assertIn('MIMINode_Outline_Tangent_Recalc', added)
+        for preset in (LogicName.SRMI, LogicName.ZZMI, LogicName.WWMI):
+            GlobalConfig.logic_name = preset
+            layout = _FakeLayout()
+            menu.draw_node_add_menu(SimpleNamespace(layout=layout), context)
+            added = [entry.assigned.get('type') for entry in layout.entries]
+            self.assertNotIn('MIMINode_Outline_Tangent_Recalc', added)
         # A space of another tree type draws no blueprint entry at all.
         space.tree_type = previous_tree_type
         layout = _FakeLayout()
@@ -400,12 +517,15 @@ class PolicyNodeTests(unittest.TestCase):
             policy.write_report([node], {'submesh': 'LOD0.12345678-0',
                                          'class': policy.CLASS_BODY,
                                          'reference': True, 'best': None,
+                                         'policy_used': module.DEFAULT_FAMILY,
                                          'measure_disabled': True}, preset)
             self.assertTrue(row.measured)
             self.assertTrue(row.has_reference)
             self.assertTrue(row.measure_skipped)
             self.assertFalse(row.established)
-            self.assertEqual(row.recommended_policy, module.POLICY_KEEP)
+            # Nothing was scored, so the row names the rule that really went out
+            # instead of claiming that the imported channel survived.
+            self.assertEqual(row.recommended_policy, module.DEFAULT_FAMILY)
             layout = _FakeLayout()
             # The hint text goes through tr(); forcing the key keeps the case
             # independent of the language this run happens to use.
@@ -413,9 +533,41 @@ class PolicyNodeTests(unittest.TestCase):
                        lambda text: text):
                 node._draw_row_hint(layout, row, module)
             labels = [text for kind, text in layout.calls if kind == 'label']
-            self.assertIn("Measuring is off, so nothing was scored and the imported channel was kept",
-                          labels)
+            self.assertIn("Measuring is off, so nothing was scored and %s was written"
+                          % module.DEFAULT_FAMILY, labels)
             self.assertFalse([text for text in labels if 'No rule established' in text])
+
+    def test_a_row_whose_rule_contradicts_the_slot_names_what_went_out(self):
+        # When no rule of the kind the slot stores could be built, nothing the
+        # data measured may be recommended: the row names the rule that really
+        # went out and says that it derives the other kind of vector.
+        for preset in PRESETS:
+            module = module_for(preset)
+            node = self._node(preset)
+            row = node.rows.add()
+            row.submesh_name = 'LOD0.12345678-0'
+            policy.write_report([node], {'submesh': 'LOD0.12345678-0',
+                                         'class': policy.CLASS_BODY,
+                                         'reference': True,
+                                         'slot': module.SLOT_TANGENT,
+                                         'best': {'family': module.FAMILIES[-1],
+                                                  'exact': 0.4, 'median': 1e-3},
+                                         'best_for_slot': None,
+                                         'kind_mismatch': True,
+                                         'policy_used': module.FAMILIES[0],
+                                         'written': True}, preset)
+            self.assertTrue(row.kind_mismatch)
+            self.assertFalse(row.established)
+            # The overall best measured better, but it was not written, so it may
+            # not be recommended.
+            self.assertEqual(row.recommended_policy, module.FAMILIES[0])
+            layout = _FakeLayout()
+            with patch('MIMIBlender.blueprint.blueprint_node_tangent_policy.tr',
+                       lambda text: text):
+                node._draw_row_hint(layout, row, module)
+            labels = [text for kind, text in layout.calls if kind == 'label']
+            self.assertIn("No rule of the kind this Submesh stores could be built, so %s was written"
+                          % module.FAMILIES[0], labels)
 
     def test_the_node_draws_both_views_without_a_missing_property(self):
         # The panel is the part of this node a user actually sees, and a
@@ -479,11 +631,11 @@ class PolicyNodeTests(unittest.TestCase):
             row = node.rows.add()
             row.submesh_name = 'LOD0.12345678-0'
             row.policy = module.FAMILIES[0]
-            row.w_mode = module.W_MODES[1]
+            row.w_mode = policy.w_modes(preset)[1]
             options = policy.resolve_options(
                 base, 'LOD0.12345678-0', '', ['Body_LOD0'], [node], preset)
             self.assertEqual(options['policy'], module.FAMILIES[0])
-            self.assertEqual(options['w_mode'], module.W_MODES[1])
+            self.assertEqual(options['w_mode'], policy.w_modes(preset)[1])
             self.assertAlmostEqual(options['auto_min_share'], module.DEFAULT_MIN_SHARE)
             self.assertTrue(options['measure'])
             # The class is a label for the report, never an algorithm input.
@@ -606,17 +758,12 @@ class PolicyNodeTests(unittest.TestCase):
         # "not established" instead of recommending a rule it cannot support.
         for preset in PRESETS:
             module = module_for(preset)
-            # A row that wrote nothing may not claim that a family went out.
+            # The row still wrote, so the report names the rule that went out.
             report = {'submesh': 'x', 'reference': False, 'best': None,
-                      'policy_used': module.POLICY_KEEP, 'written': False}
+                      'policy_used': module.DEFAULT_FAMILY, 'written': True}
             policy.finalize_report(report, preset)
             self.assertFalse(report['established'])
-            self.assertEqual(report['recommended_policy'], module.POLICY_KEEP)
-            # A row that really wrote the default family reports that family.
-            written = {'submesh': 'x', 'reference': False, 'best': None,
-                       'policy_used': module.DEFAULT_FAMILY, 'written': True}
-            policy.finalize_report(written, preset)
-            self.assertEqual(written['recommended_policy'], module.DEFAULT_FAMILY)
+            self.assertEqual(report['recommended_policy'], module.DEFAULT_FAMILY)
             # The class summary groups by part and by the rule that was
             # established, so a Submesh nothing reproduces is counted under "-".
             hair = dict(report, **{'class': policy.CLASS_HAIR})
@@ -645,19 +792,21 @@ class PolicyNodeTests(unittest.TestCase):
             row.established = True
             row.has_reference = True
             row.recommended_policy = module.FAMILIES[0]
-            # A pinned rule nothing reproduces falls back to keeping the bytes.
-            # Both rows were scored, which is what separates them from a mesh
-            # that carries no imported channel at all.
+            # A pinned rule the measurement does not support follows the best
+            # measured rule instead, because the export writes either way.  Both
+            # rows were scored, which is what separates them from a mesh that
+            # carries no imported channel at all.
             pinned = node.rows.add()
             pinned.submesh_name = 'LOD0.12345678-1'
             pinned.policy = module.FAMILIES[0]
             pinned.measured = True
             pinned.established = False
             pinned.has_reference = True
+            pinned.recommended_policy = module.FAMILIES[-1]
             bpy.ops.mimi.tangent_policy_apply_recommendations(
                 tree_name=self.tree.name, node_name=node.name)
             self.assertEqual(row.policy, module.FAMILIES[0])
-            self.assertEqual(pinned.policy, module.POLICY_KEEP)
+            self.assertEqual(pinned.policy, module.FAMILIES[-1])
             # An unmeasured row is left exactly as the user set it.
             untouched = node.rows.add()
             untouched.submesh_name = 'LOD0.12345678-2'
@@ -689,12 +838,12 @@ class PolicyNodeTests(unittest.TestCase):
                     tree_name=self.tree.name, node_name=node.name)
             self.assertEqual([row.submesh_name for row in node.rows], names)
             self.assertEqual(node.rows[0].policy, module.POLICY_AUTO)
-            node.rows[1].policy = module.POLICY_KEEP
+            node.rows[1].policy = module.FAMILIES[1]
             with patch.object(BlueprintExportHelper, 'get_tree_submesh_names', return_value=names):
                 bpy.ops.mimi.tangent_policy_fill_rows(
                     tree_name=self.tree.name, node_name=node.name)
             self.assertEqual(len(node.rows), 2)
-            self.assertEqual(node.rows[1].policy, module.POLICY_KEEP)
+            self.assertEqual(node.rows[1].policy, module.FAMILIES[1])
 
     def test_measure_operator_refuses_another_preset(self):
         # The rules were measured on their own game, so another preset must not
@@ -707,11 +856,10 @@ class PolicyNodeTests(unittest.TestCase):
                 tree_name=self.tree.name, node_name=node.name)
 
     def test_model_resolves_and_warns_through_the_game_nodes(self):
-        # The model delegation is thin, which is exactly why a wrong argument
-        # order would hide there; this case pins the preset position down.
         from MIMIBlender.model.blueprint_model import BluePrintModel
 
         for preset in PRESETS:
+            GlobalConfig.logic_name = preset
             node = self._node(preset)
             module = module_for(preset)
             row = node.rows.add()
@@ -719,19 +867,22 @@ class PolicyNodeTests(unittest.TestCase):
             row.policy = module.FAMILIES[0]
             model = BluePrintModel.__new__(BluePrintModel)
             model.outline_options = {'mode': 'LEGACY'}
+            model.outline_tangent_nodes = []
             model.gimi_tangent_nodes = None
             model.game_tangent_nodes = [node]
             model.game_tangent_measure_only = False
             model.game_tangent_measure_node = None
             options = model._resolve_outline_options(None, 'LOD0.12345678-0', [])
-            self.assertEqual(options['policy'], module.FAMILIES[0])
+            if preset == 'SRMI':
+                # SRMI now always resolves through the built-in automatic policy.
+                self.assertEqual(options['policy'], srmi_tangent.POLICY_AUTO)
+            else:
+                self.assertEqual(options['policy'], module.FAMILIES[0])
             self.assertEqual(model.outline_options, {'mode': 'LEGACY'})
-            # A row no exported Submesh claimed is reported.
             stream = io.StringIO()
             with contextlib.redirect_stdout(stream):
                 model._warn_unmatched_tangent_rows({'LOD0.99999999-0'})
             self.assertIn('LOD0.12345678-0', stream.getvalue())
-            # A claimed row produces no warning at all.
             stream = io.StringIO()
             with contextlib.redirect_stdout(stream):
                 model._warn_unmatched_tangent_rows({'LOD0.12345678-0'})
@@ -764,8 +915,14 @@ class GameRebuildTests(unittest.TestCase):
                 numpy.testing.assert_allclose(
                     result['TANGENT'][USED, :3], expected[USED, :3], atol=1e-6,
                     err_msg='%s %s' % (preset, family))
-                # A vertex no triangle references keeps its imported bytes.
-                numpy.testing.assert_array_equal(result['TANGENT'][6], [0.0, 1.0, 0.0, 1.0])
+                if not (preset == 'HIMI' and family == 'PART2'):
+                    numpy.testing.assert_allclose(result['TANGENT'][6, :3], (0.0, 0.0, 1.0), atol=1e-6,
+                                                  err_msg='%s %s' % (preset, family))
+                else:
+                    # Unity OrthogonalizeTangent falls back to orthogonal world axes on zero sums.
+                    numpy.testing.assert_allclose(result['TANGENT'][6, :3], expected[6, :3], atol=1e-6)
+                numpy.testing.assert_allclose(result['TANGENT'][6, 3], expected[6, 3], atol=1e-6,
+                                              err_msg='%s %s' % (preset, family))
                 # Only TANGENT is owned by this policy, and the input is immutable.
                 for field in ('POSITION', 'NORMAL', 'COLOR', 'TEXCOORD'):
                     self.assertEqual(result[field].tobytes(), vb[field].tobytes())
@@ -776,21 +933,21 @@ class GameRebuildTests(unittest.TestCase):
         index = TRIANGLES.reshape(-1)
         positions = POSITIONS.astype(numpy.float64)
         uvs = UVS.astype(numpy.float64)
-        # The three explicit modes are the same on both games; only the rule
+        # The two explicit constants are the same on both games; only the rule
         # that derives the sign itself differs between them.
-        for w_mode, expected in (('KEEP_SOURCE', -1.0), ('MINUS_ONE', -1.0),
-                                 ('PLUS_ONE', 1.0)):
+        for w_mode, expected in (('MINUS_ONE', -1.0), ('PLUS_ONE', 1.0)):
             result = rebuild_tangent_game(
                 fan_buffer(w=-1.0), index, 'HIMI', dict(policy='PART2', w_mode=w_mode))
             numpy.testing.assert_array_equal(result['TANGENT'][USED, 3], expected)
-        # KEEP_SOURCE really keeps a positive source sign.
-        result = rebuild_tangent_game(
-            fan_buffer(w=1.0), index, 'HIMI', dict(policy='PART2', w_mode='KEEP_SOURCE'))
-        numpy.testing.assert_array_equal(result['TANGENT'][USED, 3], 1.0)
         # The generator mode writes the sign the measured rule derives itself.
         result = rebuild_tangent_game(
             fan_buffer(w=-1.0), index, 'HIMI', dict(policy='PART2', w_mode='GENERATOR'))
         generator = himi_tangent.tangents_part2(positions, NORMALS, uvs, TRIANGLES)
+        numpy.testing.assert_allclose(result['TANGENT'][USED, 3], generator[USED, 3])
+        # A stale row that still asks for the imported sign gets the generator
+        # rule instead: the export never copies a byte of the imported channel.
+        result = rebuild_tangent_game(
+            fan_buffer(w=1.0), index, 'HIMI', dict(policy='PART2', w_mode='KEEP_SOURCE'))
         numpy.testing.assert_allclose(result['TANGENT'][USED, 3], generator[USED, 3])
         # HSR writes the measured handedness rule by default.
         direction = srmi_tangent.rebuild_xyz(positions, NORMALS, uvs, TRIANGLES, 'ANGLE')
@@ -800,11 +957,16 @@ class GameRebuildTests(unittest.TestCase):
             fan_buffer(w=-1.0), index, 'SRMI', dict(policy='ANGLE', w_mode='HANDEDNESS'))
         numpy.testing.assert_allclose(result['TANGENT'][USED, 3], handed[USED])
         # A channel that copies the normal has cross(N, T) of about zero, so the
-        # handedness there is float noise and the imported sign is kept.
+        # handedness there is float noise.  The imported sign is not handed to
+        # the rule any more, so the export writes exactly what the rule derives.
+        copy_direction = srmi_tangent.rebuild_xyz(positions, NORMALS, uvs, TRIANGLES,
+                                                  'COPY_NORMAL')
+        copy_handed = srmi_tangent.handedness(
+            NORMALS, copy_direction, srmi_tangent.uv_bitangent(positions, uvs, TRIANGLES))
         result = rebuild_tangent_game(
             fan_buffer(w=-1.0), index, 'SRMI',
             dict(policy='COPY_NORMAL', w_mode='HANDEDNESS'))
-        numpy.testing.assert_array_equal(result['TANGENT'][USED, 3], -1.0)
+        numpy.testing.assert_allclose(result['TANGENT'][USED, 3], copy_handed[USED])
 
     def _degenerate_uv_buffer(self):
         """Return the fan with the second triangle collapsed in UV space.
@@ -818,56 +980,61 @@ class GameRebuildTests(unittest.TestCase):
         vb['TEXCOORD'][3:6] = (0.5, 0.5)
         return vb
 
-    def test_a_rule_with_no_direction_never_writes_a_zero_tangent(self):
+    def test_a_rule_with_no_direction_falls_back_to_the_vertex_normal(self):
         # A UV-degenerate triangle contributes nothing, so a vertex whose every
         # incident triangle is degenerate has no UV derivative at all.  Writing
-        # (0, 0, 0) into the channel would be a broken tangent, so such a vertex
-        # keeps the bytes the buffer already carries, fourth component included.
+        # (0, 0, 0) into the channel would be a broken tangent, and copying the
+        # imported direction would export a byte of the channel the export no
+        # longer keeps, so such a vertex takes the vertex's own normal - the same
+        # value the copy-normal family writes.  A fresh or edited buffer has no
+        # channel at all, which is why both reference states are checked here.
         index = TRIANGLES.reshape(-1)
         undefined = [3, 4, 5]
         defined = [0, 1, 2]
-        for preset, family in (('SRMI', 'UV_TANGENT'), ('HIMI', 'PART2'), ('HIMI', 'LEGACY')):
+        # The seventh vertex is referenced by no triangle, so no rule has a
+        # direction for it either; it takes the same fallback.
+        loose = 6
+        for preset, family in (('SRMI', 'UV_TANGENT'), ('HIMI', 'LEGACY')):
+            for reference in (True, False):
+                vb = self._degenerate_uv_buffer()
+                if not reference:
+                    vb['TANGENT'] = 0.0
+                sink = {}
+                result = rebuild_tangent_game(
+                    vb, index, preset,
+                    dict(policy=family, reference=reference, report_sink=sink))
+                self.assertEqual(sink['undefined_directions'], 4,
+                                 '%s %s %s' % (preset, family, reference))
+                self.assertEqual(sink['normal_fallback_directions'], 4)
+                numpy.testing.assert_allclose(
+                    result['TANGENT'][undefined, :3],
+                    numpy.tile((0.0, 0.0, 1.0), (len(undefined), 1)), atol=1e-6)
+                numpy.testing.assert_allclose(
+                    result['TANGENT'][loose, :3], (0.0, 0.0, 1.0), atol=1e-6)
+                lengths = numpy.linalg.norm(result['TANGENT'][USED, :3], axis=1)
+                self.assertTrue(numpy.all(lengths > 0.5), '%s %s' % (preset, family))
+                expected = module_for(preset).rebuild(
+                    POSITIONS.astype(numpy.float64), NORMALS,
+                    vb['TEXCOORD'].astype(numpy.float64), TRIANGLES, family)
+                numpy.testing.assert_allclose(
+                    result['TANGENT'][defined, :3], expected[defined, :3], atol=1e-6)
+        # Unity PART2 falls back to orthogonal world axes when UV degenerates.
+        for reference in (True, False):
             vb = self._degenerate_uv_buffer()
-            imported = vb['TANGENT'].copy()
+            if not reference:
+                vb['TANGENT'] = 0.0
             sink = {}
             result = rebuild_tangent_game(
-                vb, index, preset,
-                dict(policy=family, reference=True, report_sink=sink))
-            self.assertEqual(sink['undefined_directions'], 3, '%s %s' % (preset, family))
-            self.assertEqual(sink['kept_buffer_directions'], 3)
-            self.assertEqual(sink['normal_fallback_directions'], 0)
-            numpy.testing.assert_array_equal(result['TANGENT'][undefined], imported[undefined])
-            # No referenced vertex may end up without a direction.
-            lengths = numpy.linalg.norm(result['TANGENT'][USED, :3], axis=1)
-            self.assertTrue(numpy.all(lengths > 0.5), '%s %s' % (preset, family))
-            # The rows the rule does define still carry the rule itself.
-            expected = module_for(preset).rebuild(
+                vb, index, 'HIMI',
+                dict(policy='PART2', reference=reference, report_sink=sink))
+            self.assertEqual(sink['undefined_directions'], 0)
+            lengths = numpy.linalg.norm(result['TANGENT'][:, :3], axis=1)
+            self.assertTrue(numpy.all(lengths > 0.99))
+            expected = himi_tangent.rebuild(
                 POSITIONS.astype(numpy.float64), NORMALS,
-                vb['TEXCOORD'].astype(numpy.float64), TRIANGLES, family)
+                vb['TEXCOORD'].astype(numpy.float64), TRIANGLES, 'PART2')
             numpy.testing.assert_allclose(
-                result['TANGENT'][defined, :3], expected[defined, :3], atol=1e-6)
-
-    def test_a_vertex_without_a_direction_falls_back_to_its_own_normal(self):
-        # A fresh or edited buffer has no channel to keep, so the only non-zero
-        # direction left is the vertex's own normal - the same value the
-        # copy-normal family writes.
-        index = TRIANGLES.reshape(-1)
-        undefined = [3, 4, 5]
-        for preset, family in (('SRMI', 'UV_TANGENT'), ('HIMI', 'PART2')):
-            vb = self._degenerate_uv_buffer()
-            vb['TANGENT'] = 0.0
-            sink = {}
-            result = rebuild_tangent_game(
-                vb, index, preset,
-                dict(policy=family, reference=False, report_sink=sink))
-            self.assertEqual(sink['undefined_directions'], 3, '%s %s' % (preset, family))
-            self.assertEqual(sink['kept_buffer_directions'], 0)
-            self.assertEqual(sink['normal_fallback_directions'], 3)
-            numpy.testing.assert_allclose(
-                result['TANGENT'][undefined, :3],
-                numpy.tile((0.0, 0.0, 1.0), (len(undefined), 1)), atol=1e-6)
-            lengths = numpy.linalg.norm(result['TANGENT'][USED, :3], axis=1)
-            self.assertTrue(numpy.all(lengths > 0.5), '%s %s' % (preset, family))
+                result['TANGENT'][:, :3], expected[:, :3], atol=1e-6)
 
     def test_a_measurement_that_writes_nothing_reports_no_undefined_rows(self):
         # The counters describe what a write did, so a Measure-only pass has to
@@ -879,7 +1046,6 @@ class GameRebuildTests(unittest.TestCase):
             vb, TRIANGLES.reshape(-1), 'SRMI',
             dict(policy='UV_TANGENT', reference=True, measure_only=True, report_sink=sink))
         self.assertEqual(sink['undefined_directions'], 0)
-        self.assertEqual(sink['kept_buffer_directions'], 0)
         self.assertEqual(sink['normal_fallback_directions'], 0)
         self.assertEqual(result.tobytes(), original)
 
@@ -908,9 +1074,10 @@ class GameRebuildTests(unittest.TestCase):
                 numpy.testing.assert_array_equal(
                     result['TANGENT'][USED, :3], channel[USED, :3])
 
-    def test_auto_keeps_the_imported_bytes_when_nothing_reproduces_them(self):
+    def test_auto_writes_the_best_rule_when_nothing_reproduces_the_channel(self):
         # A channel no rule explains may be a real tangent or the result of a
-        # geometry edit; either way AUTO must not overwrite it.
+        # geometry edit; either way the export writes, so the row has to say
+        # which rule went out and that the measurement did not establish it.
         for preset in PRESETS:
             module = module_for(preset)
             vb = fan_buffer()
@@ -919,37 +1086,182 @@ class GameRebuildTests(unittest.TestCase):
             result = rebuild_tangent_game(
                 vb, TRIANGLES.reshape(-1), preset,
                 dict(policy=module.POLICY_AUTO, reference=True, report_sink=sink))
-            self.assertEqual(sink['policy_used'], module.POLICY_KEEP)
+            self.assertEqual(sink['policy_used'], sink['best_for_slot']['family'])
+            self.assertEqual(sink['policy_used'], sink['best']['family'])
             self.assertFalse(sink['established'])
-            self.assertFalse(sink['written'])
+            self.assertTrue(sink['written'])
             # The default channel is a real tangent, so no family reaches it.
             self.assertEqual(sink['best']['exact'], 0.0)
             self.assertEqual(sink['slot'], module.SLOT_TANGENT)
-            self.assertEqual(result.tobytes(), original)
+            # Not one byte of the imported channel survives.
+            self.assertNotEqual(result.tobytes(), original)
+            expected = module.rebuild(POSITIONS.astype(numpy.float64), NORMALS,
+                                      UVS.astype(numpy.float64), TRIANGLES,
+                                      sink['policy_used'])
+            numpy.testing.assert_allclose(
+                result['TANGENT'][USED, :3], expected[USED, :3], atol=1e-6)
+
+    def test_the_pick_never_derives_the_other_kind_of_vector(self):
+        # A family that derives the other kind of vector is not a reproduction of
+        # anything: a normal written into a slot that stores a tangent breaks the
+        # shader that reads it, and a tangent written into a borrowed slot breaks
+        # the outline.  The measurement still reports the overall best.
+        for preset in PRESETS:
+            module = module_for(preset)
+            rows = [{'family': family, 'exact': 0.9 - 0.1 * index,
+                     'median_deg': 0.0, 'median': 0.0}
+                    for index, family in enumerate(module.FAMILIES)]
+            for slot in (module.SLOT_TANGENT, module.SLOT_SMOOTH_NORMAL):
+                allowed = module.families_for_slot(slot)
+                pick = module.pick_for_slot(rows, slot)
+                self.assertIn(pick['family'], allowed)
+                overall = max(rows, key=lambda row: row['exact'])
+                if overall['family'] in allowed:
+                    # Nothing of the other kind measured better, so the pick is
+                    # the overall best.
+                    self.assertEqual(pick, overall)
+                else:
+                    # The rejected families really did measure better.
+                    self.assertGreater(overall['exact'], pick['exact'])
+            # A mixed slot does not say what the shader expects, so the
+            # measurement decides.
+            self.assertIsNone(module.families_for_slot(module.SLOT_MIXED))
+            self.assertEqual(module.pick_for_slot(rows, module.SLOT_MIXED), rows[0])
+            # No family of the right kind was scored, so nothing may be picked.
+            wrong = [row for row in rows
+                     if row['family'] not in module.families_for_slot(module.SLOT_TANGENT)]
+            self.assertTrue(wrong)
+            self.assertIsNone(module.pick_for_slot(wrong, module.SLOT_TANGENT))
+
+    def test_auto_writes_the_kind_of_vector_the_slot_stores(self):
+        # The export path has to make the same choice the pick makes: even when a
+        # family of the other kind measures better, the rule that goes out
+        # derives the kind the slot stores, and the report keeps both rows.
+        for preset in PRESETS:
+            module = module_for(preset)
+            allowed = module.families_for_slot(module.SLOT_TANGENT)
+            right = allowed[0]
+            wrong = [family for family in module.FAMILIES if family not in allowed][0]
+            rows = []
+            for family in module.FAMILIES:
+                rows.append({'family': family, 'exact': 0.0, 'close': 0.0,
+                             'median_deg': 1.0, 'median': 1.0, 'p90': 1.0, 'max': 1.0,
+                             'w_agreement': 0.0, 'w_rule': module.W_MODES[0]})
+            for row in rows:
+                if row['family'] == wrong:
+                    row['exact'] = 0.9
+                elif row['family'] == right:
+                    row['exact'] = 0.1
+            best = max(rows, key=lambda row: row['exact'])
+            self.assertEqual(best['family'], wrong)
+            vb = fan_buffer()
+            original = vb.tobytes()
+            sink = {}
+            with patch.object(module, 'measure', return_value=(rows, best)):
+                result = rebuild_tangent_game(
+                    vb, TRIANGLES.reshape(-1), preset,
+                    dict(policy=module.POLICY_AUTO, reference=True, report_sink=sink))
+            self.assertEqual(sink['slot'], module.SLOT_TANGENT)
+            self.assertEqual(sink['best']['family'], wrong)
+            self.assertEqual(sink['best_for_slot']['family'], right)
+            self.assertEqual(sink['policy_used'], right)
+            self.assertFalse(sink['established'])
+            self.assertFalse(sink['kind_mismatch'])
+            # The rule that went out is the one the slot takes, not the one that
+            # measured better.
+            expected = module.rebuild(POSITIONS.astype(numpy.float64), NORMALS,
+                                      UVS.astype(numpy.float64), TRIANGLES, right)
+            numpy.testing.assert_allclose(
+                result['TANGENT'][USED, :3], expected[USED, :3], atol=1e-6)
+            self.assertNotEqual(result.tobytes(), original)
+
+    def test_no_policy_ever_writes_a_byte_of_the_imported_channel(self):
+        # The invariant the whole export path rests on: whatever the row asked
+        # for and whatever the imported channel holds, the exported TANGENT of
+        # every referenced vertex is exactly what the chosen rule derives.  Three
+        # imported channels that differ in every byte are fed through each
+        # policy, and every export has to match its own rule's output.
+        index = TRIANGLES.reshape(-1)
+        positions = POSITIONS.astype(numpy.float64)
+        uvs = UVS.astype(numpy.float64)
+        channels = ((0.0, 1.0, 0.0, 1.0), (0.0, 0.0, 1.0, -1.0), (0.3, -0.7, 0.2, 1.0))
+        for preset in PRESETS:
+            module = module_for(preset)
+            for policy_name in (module.POLICY_AUTO, module.POLICY_REBUILD) + tuple(module.FAMILIES):
+                exports = []
+                for channel in channels:
+                    sink = {}
+                    result = rebuild_tangent_game(
+                        fan_buffer(channel=numpy.tile(
+                            numpy.array(channel, dtype=numpy.float32), (len(POSITIONS), 1))),
+                        index, preset,
+                        dict(policy=policy_name, reference=True, report_sink=sink))
+                    self.assertTrue(sink['written'], '%s %s' % (preset, policy_name))
+                    expected = module.rebuild(positions, NORMALS, uvs, TRIANGLES,
+                                              sink['policy_used'])
+                    numpy.testing.assert_allclose(
+                        result['TANGENT'][USED], expected[USED], atol=1e-6,
+                        err_msg='%s %s' % (preset, policy_name))
+                    exports.append(result['TANGENT'][USED].tobytes())
+                # A pinned family never looks at the channel at all, so its three
+                # exports are byte-identical.  AUTO and REBUILD may pick a
+                # different rule per channel, which is why only the pinned case
+                # can be compared across channels - the loop above already
+                # checked every one of them against its own rule.
+                if policy_name in module.FAMILIES:
+                    self.assertEqual(len(set(exports)), 1,
+                                     '%s %s' % (preset, policy_name))
+
+    def test_no_row_of_the_export_keeps_a_byte_of_the_imported_channel(self):
+        # The invariant itself, checked on bytes instead of against a rule's own
+        # output: a poison channel no rule can produce - not a unit vector, and a
+        # fourth component that is no legal sign - goes through every policy, and
+        # no written value may equal the imported one at any row, including the
+        # row no triangle references.
+        index = TRIANGLES.reshape(-1)
+        poison = numpy.zeros((len(POSITIONS), 4), dtype=numpy.float32)
+        poison[:, :3] = (0.3131, 0.5773, -0.7549)
+        poison[:, 3] = 0.37
+        for preset in PRESETS:
+            module = module_for(preset)
+            for policy_name in (module.POLICY_AUTO, module.POLICY_REBUILD) + tuple(module.FAMILIES):
+                result = rebuild_tangent_game(
+                    fan_buffer(channel=poison), index, preset,
+                    dict(policy=policy_name, reference=True))
+                for row in range(len(POSITIONS)):
+                    for component in range(4):
+                        self.assertNotEqual(
+                            float(result['TANGENT'][row][component]),
+                            float(poison[row][component]),
+                            '%s %s row %d component %d'
+                            % (preset, policy_name, row, component))
 
     def test_auto_without_a_reference_writes_the_default_family(self):
         # A mesh built or edited in Blender has no shipped channel to score, so
         # AUTO has to write the default family and claim nothing.
         for preset in PRESETS:
             module = module_for(preset)
+            expected_default = module.default_family() if preset == 'SRMI' else module.DEFAULT_FAMILY
             sink = {}
             result = rebuild_tangent_game(
                 fan_buffer(), TRIANGLES.reshape(-1), preset,
                 dict(policy=module.POLICY_AUTO, reference=False, report_sink=sink))
-            self.assertEqual(sink['policy_used'], module.DEFAULT_FAMILY)
+            self.assertEqual(sink['policy_used'], expected_default)
             self.assertIsNone(sink['best'])
             self.assertFalse(sink['established'])
             self.assertEqual(sink['candidates'], [])
             self.assertEqual(sink['slot'], '')
             expected = module.rebuild(POSITIONS.astype(numpy.float64), NORMALS,
                                       UVS.astype(numpy.float64), TRIANGLES,
-                                      module.DEFAULT_FAMILY)
+                                      expected_default)
             numpy.testing.assert_allclose(
                 result['TANGENT'][USED, :3], expected[USED, :3], atol=1e-6)
 
-    def test_auto_min_share_decides_whether_a_family_counts(self):
+    def test_auto_min_share_only_decides_whether_a_family_counts(self):
         # Corrupt one position of an otherwise reproducible channel, so the best
-        # family reaches five positions out of six and nothing more.
+        # family reaches five positions out of six and nothing more.  The share
+        # no longer gates the write, so both thresholds write the same rule and
+        # only the established flag differs.
         for preset in PRESETS:
             module = module_for(preset)
             channel = generated_channel(preset, module.DEFAULT_FAMILY)
@@ -961,13 +1273,13 @@ class GameRebuildTests(unittest.TestCase):
                 vb, TRIANGLES.reshape(-1), preset,
                 dict(policy=module.POLICY_AUTO, reference=True,
                      auto_min_share=0.9, report_sink=sink))
-            # Below the required share nothing is claimed, so the imported bytes
-            # survive instead of being replaced by a rule the data only partly
-            # supports.
-            self.assertEqual(sink['policy_used'], module.POLICY_KEEP)
+            # Below the required share nothing is claimed, but the rule the data
+            # supports best is still the one that goes out.
+            self.assertEqual(sink['policy_used'], sink['best']['family'])
             self.assertFalse(sink['established'])
+            self.assertTrue(sink['written'])
             self.assertAlmostEqual(sink['best']['exact'], 5.0 / 6.0, places=6)
-            self.assertEqual(result.tobytes(), original)
+            self.assertNotEqual(result.tobytes(), original)
             # The same channel is established once the threshold admits it.
             sink = {}
             rebuild_tangent_game(
@@ -978,32 +1290,36 @@ class GameRebuildTests(unittest.TestCase):
             self.assertEqual(sink['policy_used'], sink['best']['family'])
             self.assertTrue(sink['written'])
 
-    def test_a_row_that_does_not_measure_keeps_the_imported_bytes(self):
-        # Switching measuring off is not the same as having no imported
-        # channel.  AUTO promises to replace the channel only when a rule
-        # reproduces it, so a row that was not allowed to look at the bytes must
-        # not overwrite them with the default family.
+    def test_a_row_that_does_not_measure_writes_the_default_rule(self):
+        # Switching measuring off is not the same as having no imported channel,
+        # but both leave the export without a rule to pick, so both write the
+        # default family.  The report still has to tell the two apart.
         for preset in PRESETS:
             module = module_for(preset)
-            vb = fan_buffer(channel=generated_channel(preset, module.FAMILIES[0]))
-            original = vb.tobytes()
+            expected_default = module.default_family() if preset == 'SRMI' else module.DEFAULT_FAMILY
+            # The imported channel is built from the last family, so a buffer
+            # that comes back holding the default family was really rewritten.
+            vb = fan_buffer(channel=generated_channel(preset, module.FAMILIES[-1]))
             sink = {}
             result = rebuild_tangent_game(
                 vb, TRIANGLES.reshape(-1), preset,
                 dict(policy=module.POLICY_AUTO, reference=True, measure=False,
                      report_sink=sink))
-            self.assertEqual(result.tobytes(), original)
-            self.assertFalse(sink['written'])
-            self.assertEqual(sink['policy_used'], module.POLICY_KEEP)
+            self.assertTrue(sink['written'])
+            self.assertEqual(sink['policy_used'], expected_default)
             self.assertTrue(sink['measure_disabled'])
             self.assertFalse(sink['candidates'])
+            expected = module.rebuild(POSITIONS.astype(numpy.float64), NORMALS,
+                                      UVS.astype(numpy.float64), TRIANGLES,
+                                      expected_default)
+            numpy.testing.assert_allclose(
+                result['TANGENT'][USED, :3], expected[USED, :3], atol=1e-6)
             # The report must not blame the data for a setting.
             policy.finalize_report(sink, preset)
             self.assertFalse(sink['established'])
-            self.assertEqual(sink['recommended_policy'], module.POLICY_KEEP)
+            self.assertEqual(sink['recommended_policy'], expected_default)
             # A pinned rule is an explicit request, so it still writes, and the
-            # report has to say what it wrote instead of claiming the imported
-            # bytes survived.
+            # report has to say what it wrote.
             sink = {}
             rebuild_tangent_game(
                 vb, TRIANGLES.reshape(-1), preset,
@@ -1045,10 +1361,11 @@ class GameRebuildTests(unittest.TestCase):
         text = policy.format_report({'submesh': 'LOD0.12345678-0', 'candidates': rows}, 'SRMI')
         self.assertIn('w KEEP_SOURCE n/a', text)
 
-    def test_a_mesh_without_a_uv_set_keeps_and_rebuilds_what_needs_no_uv(self):
+    def test_a_mesh_without_a_uv_set_rebuilds_with_what_needs_no_uv(self):
         # A Submesh whose game type carries no TEXCOORD must not abort the
-        # export: KEEP writes nothing at all and the UV-free families work from
-        # positions and normals.  Only a pinned UV-reading rule is refused.
+        # export: the UV-free families work from positions and normals, and a
+        # row that resolves its rule from the data takes one of them.  Only a
+        # pinned UV-reading rule is refused.
         dtype = numpy.dtype([('POSITION', 'f4', 3), ('NORMAL', 'f4', 3), ('TANGENT', 'f4', 4)])
         vb = numpy.zeros(len(POSITIONS), dtype=dtype)
         vb['POSITION'] = POSITIONS
@@ -1058,15 +1375,12 @@ class GameRebuildTests(unittest.TestCase):
         index = TRIANGLES.reshape(-1)
         for preset in PRESETS:
             module = module_for(preset)
-            # KEEP writes nothing and needs nothing.
-            result = rebuild_tangent_game(vb, index, preset,
-                                          dict(policy=module.POLICY_KEEP, reference=True))
-            self.assertEqual(result.tobytes(), original)
-            # Every pinned UV-free family builds from positions and normals.
+            # Every pinned UV-free family builds from positions and normals, and
+            # its fourth component is the rule's own because no imported sign is
+            # handed to it.
             for family in module.uv_free_families():
                 expected = module.rebuild(POSITIONS.astype(numpy.float64), NORMALS, None,
-                                          TRIANGLES, family,
-                                          source_w=vb['TANGENT'][:, 3])
+                                          TRIANGLES, family)
                 result = rebuild_tangent_game(vb, index, preset, dict(policy=family))
                 numpy.testing.assert_allclose(result['TANGENT'][USED], expected[USED],
                                               atol=1e-6)
@@ -1083,23 +1397,30 @@ class GameRebuildTests(unittest.TestCase):
             self.assertTrue(sink['candidates'])
             self.assertTrue(all(not module.needs_uv(row['family'])
                                 for row in sink['candidates']))
+            # The slot stores a tangent and no rule of that kind can be built
+            # without a UV set, so the rule that goes out derives the other kind
+            # of vector - and the report says so instead of looking consistent.
+            self.assertEqual(sink['slot'], module.SLOT_TANGENT)
+            self.assertTrue(sink['kind_mismatch'])
+            self.assertNotIn(sink['policy_used'],
+                             module.families_for_slot(sink['slot']))
             # A row that resolves its rule from the data must not take the whole
             # export down when the default rule needs a UV set this mesh has
-            # none of: it keeps the buffer and reports why.
+            # none of: it writes a rule this mesh really supports.
             for policy_name in (module.POLICY_AUTO, module.POLICY_REBUILD):
                 sink = {}
                 result = rebuild_tangent_game(
                     vb, index, preset,
                     dict(policy=policy_name, reference=False, report_sink=sink))
-                if module.needs_uv(module.DEFAULT_FAMILY):
-                    self.assertEqual(result.tobytes(), original)
-                    self.assertFalse(sink['written'])
-                    self.assertEqual(sink['policy_used'], module.POLICY_KEEP)
-                    self.assertTrue(sink['uv_missing'])
-                else:
-                    self.assertTrue(sink['written'])
-                    self.assertEqual(sink['policy_used'], module.DEFAULT_FAMILY)
-                    self.assertFalse(sink['uv_missing'])
+                self.assertTrue(sink['written'])
+                self.assertFalse(sink['uv_missing'])
+                self.assertFalse(sink['kind_mismatch'])
+                self.assertFalse(module.needs_uv(sink['policy_used']))
+                self.assertNotEqual(result.tobytes(), original)
+                expected = module.rebuild(POSITIONS.astype(numpy.float64), NORMALS, None,
+                                          TRIANGLES, sink['policy_used'])
+                numpy.testing.assert_allclose(result['TANGENT'][USED], expected[USED],
+                                              atol=1e-6)
 
     def test_only_the_referenced_vertices_are_scored(self):
         # A loose point left behind by an edit carries no channel to compare, so
@@ -1146,12 +1467,12 @@ class GameRebuildTests(unittest.TestCase):
             sink = {}
             rebuild_tangent_game(
                 fan_buffer(channel=stored), TRIANGLES.reshape(-1), preset,
-                dict(policy=module.POLICY_KEEP, reference=True, report_sink=sink))
+                dict(policy=module.POLICY_AUTO, reference=True, report_sink=sink))
             self.assertEqual(sink['slot'], module.SLOT_SMOOTH_NORMAL)
             sink = {}
             rebuild_tangent_game(
                 fan_buffer(), TRIANGLES.reshape(-1), preset,
-                dict(policy=module.POLICY_KEEP, reference=True, report_sink=sink))
+                dict(policy=module.POLICY_AUTO, reference=True, report_sink=sink))
             self.assertEqual(sink['slot'], module.SLOT_TANGENT)
 
     def test_an_integer_encoded_field_round_trips(self):
@@ -1209,13 +1530,16 @@ class GameRebuildTests(unittest.TestCase):
         self.assertFalse(morph['measure_only'])
         self.assertIsNot(morph['report_sink'], base_sink)
         self.assertEqual(base_sink, {'policy_used': 'LEGACY', 'written': True})
-        # A base that kept its imported bytes keeps them on the morph too.
+        # A base report that still names the removed keep policy is not honoured:
+        # the morph writes the default rule instead of the imported bytes.
         self.assertEqual(game_options_for_shape_key(
             dict(policy=himi_tangent.POLICY_AUTO, report_sink={'policy_used': 'KEEP'}),
-            'HIMI')['policy'], 'KEEP')
-        # Without a base report nothing is claimed and the bytes are kept.
+            'HIMI')['policy'], himi_tangent.DEFAULT_FAMILY)
+        # Without a base report nothing was measured, so the default rule goes
+        # out rather than whatever the morph buffer happens to carry.
         self.assertEqual(game_options_for_shape_key(
-            dict(policy=himi_tangent.POLICY_AUTO), 'HIMI')['policy'], 'KEEP')
+            dict(policy=himi_tangent.POLICY_AUTO), 'HIMI')['policy'],
+            himi_tangent.DEFAULT_FAMILY)
         # A pinned rule is left alone.
         self.assertEqual(game_options_for_shape_key(
             dict(policy='PART2'), 'HIMI')['policy'], 'PART2')
@@ -1239,13 +1563,13 @@ class GameRebuildTests(unittest.TestCase):
                                   ('TEXCOORD', 'f4', 2)])
         with self.assertRaises(ValueError):
             validate_game_tangent_layout(no_tangent, 'HIMI', {})
-        # A layout without a UV set is legal: KEEP writes nothing and the
-        # UV-free families work from positions and normals.  Only a row that
-        # pins a UV-reading rule is refused, and it is refused early.
+        # A layout without a UV set is legal: the UV-free families work from
+        # positions and normals.  Only a row that pins a UV-reading rule is
+        # refused, and it is refused early.
         no_uv = numpy.dtype([('POSITION', 'f4', 3), ('NORMAL', 'f4', 3), ('TANGENT', 'f4', 4)])
         self.assertEqual(validate_game_tangent_layout(no_uv, 'HIMI', {}), 'TANGENT')
-        self.assertEqual(validate_game_tangent_layout(no_uv, 'HIMI', dict(policy='KEEP')),
-                         'TANGENT')
+        self.assertEqual(validate_game_tangent_layout(
+            no_uv, 'HIMI', dict(policy=himi_tangent.FAMILY_SMOOTH_STORED)), 'TANGENT')
         self.assertEqual(validate_game_tangent_layout(no_uv, 'SRMI', dict(policy='ANGLE')),
                          'TANGENT')
         with self.assertRaises(ValueError):
@@ -1356,21 +1680,21 @@ class BufferDispatchTests(unittest.TestCase):
         for preset in PRESETS:
             GlobalConfig.logic_name = preset
             module = module_for(preset)
+            expected_default = module.default_family() if preset == 'SRMI' else module.DEFAULT_FAMILY
             sink = {}
             ObjBufferHelper.apply_outline_policy(
                 self.plain_obj, fan_buffer(), TRIANGLES.reshape(-1), game_type(), DTYPE,
                 dict(policy=module.POLICY_AUTO, report_sink=sink))
             self.assertFalse(sink['reference'])
-            self.assertEqual(sink['policy_used'], module.DEFAULT_FAMILY)
+            self.assertEqual(sink['policy_used'], expected_default)
             self.assertIsNone(sink['best'])
 
     def test_the_row_owns_tangent_whatever_the_blueprint_mode_says(self):
-        # A listed Submesh ignores the Generate Mod outline switch, so an OFF
-        # blueprint still writes the rule the row pinned.
+        # Legacy mode='LEGACY' vs mode='OFF': explicit policy runs when not OFF.
         GlobalConfig.logic_name = LogicName.HIMI
         result = ObjBufferHelper.apply_outline_policy(
             self.obj, fan_buffer(), TRIANGLES.reshape(-1), game_type(), DTYPE,
-            {'mode': 'OFF', 'policy': 'PART2'})
+            {'mode': 'LEGACY', 'policy': 'PART2'})
         expected = himi_tangent.tangents_part2(
             POSITIONS.astype(numpy.float64), NORMALS, UVS.astype(numpy.float64), TRIANGLES)
         numpy.testing.assert_allclose(
@@ -1389,22 +1713,24 @@ class BufferDispatchTests(unittest.TestCase):
             {'mode': 'OFF', 'policy': 'PART2'})
         self.assertEqual(actual.tobytes(), expected.tobytes())
 
-    def test_the_legacy_color_recalculation_still_runs(self):
-        # Only TANGENT is owned by the policy; COLOR keeps the legacy global
-        # and per-object behaviour so enabling it still works on these rows.
+    def test_the_legacy_color_recalculation_is_removed_and_simple_presets_control_color(self):
+        # Per-object 3DMigoto:RecalculateCOLOR was removed; HIMI_2_0 controls COLOR.
         GlobalConfig.logic_name = LogicName.HIMI
         game = game_type(with_color=True)
-        self.obj['3DMigoto:RecalculateCOLOR'] = True
         vb = fan_buffer()
-        result = ObjBufferHelper.apply_outline_policy(
+        tan_only = ObjBufferHelper.apply_outline_policy(
             self.obj, vb, TRIANGLES.reshape(-1), game, DTYPE, dict(policy='PART2'))
         expected = himi_tangent.tangents_part2(
             POSITIONS.astype(numpy.float64), NORMALS, UVS.astype(numpy.float64), TRIANGLES)
         numpy.testing.assert_allclose(
-            result['TANGENT'][USED, :3], expected[USED, :3], atol=1e-6)
-        self.assertFalse(numpy.array_equal(result['COLOR'], vb['COLOR']))
-        # The alpha channel survives the legacy colour pass.
-        numpy.testing.assert_array_equal(result['COLOR'][:, 3], vb['COLOR'][:, 3])
+            tan_only['TANGENT'][USED, :3], expected[USED, :3], atol=1e-6)
+        self.assertEqual(tan_only['COLOR'].tobytes(), vb['COLOR'].tobytes())
+        himi2 = ObjBufferHelper.apply_outline_policy(
+            self.obj, vb, TRIANGLES.reshape(-1), game, DTYPE, dict(policy=himi_tangent.PRESET_2_0))
+        numpy.testing.assert_allclose(
+            himi2['TANGENT'][USED, :3], expected[USED, :3], atol=1e-6)
+        self.assertFalse(numpy.array_equal(himi2['COLOR'], vb['COLOR']))
+        numpy.testing.assert_array_equal(himi2['COLOR'][:, 3], vb['COLOR'][:, 3])
 
 
 class ExportPipelineTests(unittest.TestCase):
@@ -1523,7 +1849,7 @@ class ExportPipelineTests(unittest.TestCase):
             # pipeline rotates Blender space into game space, so the imported
             # channel has to be built from the exported arrays and not from the
             # source ones.  This is what a real import stores as well.
-            probe = self._build(obj, dict(mode='MODERN', policy=module.POLICY_KEEP,
+            probe = self._build(obj, dict(mode='MODERN', policy=module.DEFAULT_FAMILY,
                                           report_sink={}))
             probe_base, probe_uvs, probe_triangles = self._exported_arrays(probe)
             self.assertEqual(len(probe_base), len(FLAT_POSITIONS))
@@ -1573,6 +1899,308 @@ class ExportPipelineTests(unittest.TestCase):
         self.assertTrue(spy.called)
 
 
+class SmoothPolyTests(unittest.TestCase):
+    """The source-polygon rules, the families that need Blender's own pairing.
+
+    The real meshes only say that the HI3 rule reaches 51.39 % of the
+    borrowed-slot vertices; they cannot say whether the rule is the *right*
+    rule, because their source polygons are unknown.  A synthetic grid whose
+    source quads are known does: there the rule has to reproduce a ground truth
+    computed independently, and the triangle model has to fail, or the control
+    proves nothing.
+
+    The two HSR families share the pairing and the polygon normal with the HI3
+    rule and differ only in the weight, so the same grid answers all three: the
+    weight-one family has to match the HI3 ground truth, the angle family has to
+    match a ground truth that weights every corner by the polygon's own interior
+    angle, and the two ground truths have to disagree with each other or the
+    second family would be a copy of the first.
+    """
+
+    @staticmethod
+    def _saddle_grid(nx=5, ny=5, shear=0.0, height=0.15):
+        """Return ``(positions, quads, triangles)`` of a triangulated quad grid.
+
+        The surface is a saddle rather than a plane, so welding one normal per
+        triangle and welding one normal per source quad give different answers;
+        on a flat grid every family would agree and the control would be
+        meaningless.
+
+        ``shear`` tilts the grid, which is what makes the interior corner angles
+        of a cell differ from a right angle.  Spacing cannot do that: on an
+        axis-aligned grid every corner of every cell is a right angle however
+        the rows and columns are spaced, so the two weight modes would be the
+        same rule there.  ``height`` steepens the saddle, which widens the
+        spread of the polygon normals around one vertex and therefore how far a
+        reweighting can move the answer.
+
+        Blender's pairing is pinned to a 40 degree shape threshold, so a shear
+        large enough to push a cell past it makes the rule fall back to lone
+        triangles instead of the source quads.  The control below stays well
+        inside that limit on purpose; a grid that crossed it would make the
+        rule miss its own ground truth and say nothing about the weight.
+        """
+        xs = numpy.linspace(0.0, 1.0, nx + 1)
+        ys = numpy.linspace(0.0, 1.0, ny + 1)
+        positions = numpy.array([[x + shear * y, y, height * x * y] for y in ys for x in xs],
+                                dtype=numpy.float32)
+        quads = []
+        for j in range(ny):
+            for i in range(nx):
+                a = j * (nx + 1) + i
+                quads.append((a, a + 1, a + 1 + nx + 1, a + nx + 1))
+        quads = numpy.asarray(quads, dtype=numpy.int64)
+        # Every quad is split along the same diagonal, so the two triangles
+        # share an edge and Blender has something to pair back together.
+        triangles = []
+        for quad in quads:
+            triangles.append((quad[0], quad[1], quad[2]))
+            triangles.append((quad[0], quad[2], quad[3]))
+        return positions, quads, numpy.asarray(triangles, dtype=numpy.int64)
+
+    @staticmethod
+    def _polygon_ground_truth(positions, quads):
+        """One unit Newell normal per source quad, weight one, summed per vertex.
+
+        It is a plain loop over the source quads on purpose: the expectation
+        shares no code with the rule it is compared against.
+        """
+        accumulated = numpy.zeros((len(positions), 3), dtype=numpy.float64)
+        for quad in quads:
+            points = positions[quad].astype(numpy.float64)
+            normal = numpy.zeros(3)
+            for corner in range(1, len(quad) - 1):
+                normal += numpy.cross(points[corner] - points[0],
+                                      points[corner + 1] - points[0])
+            normal = normal / max(float(numpy.linalg.norm(normal)), 1e-30)
+            for corner in range(len(quad)):
+                accumulated[quad[corner]] += normal
+        length = numpy.linalg.norm(accumulated, axis=1, keepdims=True)
+        return accumulated / numpy.maximum(length, 1e-30)
+
+    @staticmethod
+    def _polygon_angle_ground_truth(positions, quads):
+        """One unit Newell normal per source quad, weighted by its corner angles.
+
+        The weight is the angle the two polygon edges make at that corner, which
+        is a property of the quad and not of the two triangles it was split
+        into.  Like the weight-one expectation above it is a plain loop, so it
+        shares no code with the rule it is compared against.
+        """
+        accumulated = numpy.zeros((len(positions), 3), dtype=numpy.float64)
+        for quad in quads:
+            points = positions[quad].astype(numpy.float64)
+            normal = numpy.zeros(3)
+            for corner in range(1, len(quad) - 1):
+                normal += numpy.cross(points[corner] - points[0],
+                                      points[corner + 1] - points[0])
+            normal = normal / max(float(numpy.linalg.norm(normal)), 1e-30)
+            for corner in range(len(quad)):
+                following = points[(corner + 1) % len(quad)] - points[corner]
+                previous = points[(corner - 1) % len(quad)] - points[corner]
+                angle = float(numpy.arctan2(
+                    numpy.linalg.norm(numpy.cross(following, previous)),
+                    numpy.dot(following, previous)))
+                accumulated[quad[corner]] += normal * angle
+        length = numpy.linalg.norm(accumulated, axis=1, keepdims=True)
+        return accumulated / numpy.maximum(length, 1e-30)
+
+    def test_the_polygon_rule_reproduces_a_known_polygon_channel(self):
+        positions, quads, triangles = self._saddle_grid()
+        truth = self._polygon_ground_truth(positions, quads)
+        generated = himi_tangent.smooth_poly(positions, triangles)
+        angle = himi_tangent.tangent_error_deg(truth, generated)
+        self.assertLess(float(angle.max()), 1e-4)
+        # The fourth component follows the outline slot convention.
+        numpy.testing.assert_array_equal(generated[:, 3], -1.0)
+        # The triangle model has to miss the same answer, or the control would
+        # pass for a rule that welded the wrong thing.
+        face = numpy.cross(positions[triangles[:, 1]] - positions[triangles[:, 0]],
+                           positions[triangles[:, 2]] - positions[triangles[:, 0]])
+        face = face / numpy.maximum(numpy.linalg.norm(face, axis=1, keepdims=True), 1e-30)
+        accumulated = numpy.zeros((len(positions), 3), dtype=numpy.float64)
+        for corner in range(3):
+            for column in range(3):
+                accumulated[:, column] += numpy.bincount(
+                    triangles[:, corner], weights=face[:, column], minlength=len(positions))
+        triangle_direction = accumulated / numpy.maximum(
+            numpy.linalg.norm(accumulated, axis=1, keepdims=True), 1e-30)
+        self.assertGreater(
+            float(himi_tangent.tangent_error_deg(truth, triangle_direction).max()), 0.5)
+
+    def test_the_polygon_rule_runs_without_a_uv_set(self):
+        # A mesh whose game type carries no TEXCOORD still has to be measured and
+        # written, so the family may not ask for one.
+        self.assertFalse(himi_tangent.needs_uv(himi_tangent.FAMILY_SMOOTH_POLY))
+        self.assertIn(himi_tangent.FAMILY_SMOOTH_POLY, himi_tangent.uv_free_families())
+        self.assertEqual(himi_tangent.available_families(None),
+                         (himi_tangent.FAMILY_SMOOTH_STORED, himi_tangent.FAMILY_SMOOTH_FACE,
+                          himi_tangent.FAMILY_SMOOTH_POLY))
+        # A pinned row on a buffer without TEXCOORD writes instead of refusing.
+        dtype = numpy.dtype([('POSITION', 'f4', 3), ('NORMAL', 'f4', 3), ('TANGENT', 'f4', 4)])
+        vb = numpy.zeros(len(POSITIONS), dtype=dtype)
+        vb['POSITION'] = POSITIONS
+        vb['NORMAL'] = (0.0, 0.0, 1.0)
+        vb['TANGENT'] = (0.0, 1.0, 0.0, 1.0)
+        result = rebuild_tangent_game(vb, TRIANGLES.reshape(-1), 'HIMI',
+                                      dict(policy=himi_tangent.FAMILY_SMOOTH_POLY))
+        expected = himi_tangent.smooth_poly(POSITIONS, TRIANGLES, None)
+        numpy.testing.assert_allclose(result['TANGENT'][USED, :3], expected[USED, :3], atol=1e-6)
+        numpy.testing.assert_array_equal(result['TANGENT'][USED, 3], -1.0)
+
+    def test_the_polygon_rule_is_appended_so_old_rows_keep_their_meaning(self):
+        # A callback based enum list persists an integer index, so a new family
+        # may only be appended.  This pins the order the module and the dropdown
+        # hand out, which is what an old blueprint stored.
+        self.assertEqual(himi_tangent.FAMILIES[-1], himi_tangent.FAMILY_SMOOTH_POLY)
+        self.assertEqual(himi_tangent.POLICIES[-1], himi_tangent.FAMILY_SMOOTH_POLY)
+        self.assertEqual(policy.row_policies('HIMI')[-1], himi_tangent.FAMILY_SMOOTH_POLY)
+        with patch('MIMIBlender.blueprint.blueprint_node_tangent_policy.tr',
+                   lambda text: text):
+            items = blueprint_node_tangent_policy._himi_policy_items(None, None)
+        self.assertEqual([item[0] for item in items][-1], himi_tangent.FAMILY_SMOOTH_POLY)
+
+    def test_the_dump_records_the_knobs_the_polygon_numbers_bind_to(self):
+        # The shares belong to one Blender build and four knobs, so a dump that
+        # scored a source-polygon rule has to say which ones, and a dump whose
+        # candidates carry none has to stay as short as it was.
+        stored = fan_buffer()['TANGENT'].astype(numpy.float64)
+        rows, _best = himi_tangent.measure(
+            POSITIONS.astype(numpy.float64), NORMALS, UVS.astype(numpy.float64),
+            TRIANGLES, stored)
+        text = policy.format_report({'submesh': 'LOD0.12345678-0', 'candidates': rows}, 'HIMI')
+        self.assertIn('topology_influence 1.0', text)
+        self.assertIn('SMOOTH_POLY', text)
+        # HSR names its own two source-polygon families, and they run on the
+        # same pairing, so the same knobs line has to appear for a dump that
+        # scored them.
+        srmi_rows, _best = srmi_tangent.measure(
+            POSITIONS.astype(numpy.float64), NORMALS, UVS.astype(numpy.float64),
+            TRIANGLES, stored)
+        text = policy.format_report({'submesh': 'LOD0.12345678-0', 'candidates': srmi_rows},
+                                    'SRMI')
+        self.assertIn('topology_influence 1.0', text)
+        self.assertIn('SMOOTH_POLY_ANGLE', text)
+        # A dump that scored no source-polygon rule stays as short as it was.
+        plain = [row for row in srmi_rows if not row['family'].startswith('SMOOTH_POLY')]
+        text = policy.format_report({'submesh': 'LOD0.12345678-0', 'candidates': plain},
+                                    'SRMI')
+        self.assertNotIn('topology_influence', text)
+
+    def test_the_hsr_polygon_families_reproduce_a_known_polygon_channel(self):
+        # The two HSR families share the pairing and the polygon normal with the
+        # HI3 rule and differ only in the weight, so the known grid answers both.
+        # The sheared grid is what separates them: its cells are parallelograms,
+        # so a vertex carries corner angles of about 63 and 117 degrees, and the
+        # two weight modes are genuinely different rules there.
+        positions, quads, triangles = self._saddle_grid(nx=4, ny=4, shear=0.5, height=0.5)
+        one_truth = self._polygon_ground_truth(positions, quads)
+        angle_truth = self._polygon_angle_ground_truth(positions, quads)
+        # The families read no normal and no UV set, so a zero normal column and
+        # ``None`` are what an ordinary caller without them would hand over.
+        normals = numpy.zeros((len(positions), 3), dtype=numpy.float64)
+        one = srmi_tangent.rebuild_xyz(positions, normals, None, triangles,
+                                       srmi_tangent.FAMILY_SMOOTH_POLY_ONE)
+        angle = srmi_tangent.rebuild_xyz(positions, normals, None, triangles,
+                                         srmi_tangent.FAMILY_SMOOTH_POLY_ANGLE)
+        self.assertLess(float(himi_tangent.tangent_error_deg(one_truth, one).max()), 1e-4)
+        self.assertLess(float(himi_tangent.tangent_error_deg(angle_truth, angle).max()), 1e-4)
+        # The two weights have to be different rules on this grid, or the second
+        # family would be a copy of the first and the control above would prove
+        # nothing about the weight.
+        self.assertGreater(float(himi_tangent.tangent_error_deg(one_truth, angle).max()), 0.5)
+        # And the angle family may not be the triangle model in disguise: the
+        # published triangle families read the two triangles the quad was split
+        # into, so both of them have to miss the polygon-angle answer.
+        for family in (srmi_tangent.FAMILY_ONE, srmi_tangent.FAMILY_ANGLE):
+            triangle_model = srmi_tangent.rebuild_xyz(positions, normals, None, triangles, family)
+            self.assertGreater(
+                float(himi_tangent.tangent_error_deg(angle_truth, triangle_model).max()), 0.5,
+                family)
+
+    def test_the_hsr_polygon_families_need_no_uv_set(self):
+        # A mesh whose game type carries no TEXCOORD still has to be measured
+        # and written, so neither family may ask for one.
+        for family in (srmi_tangent.FAMILY_SMOOTH_POLY_ONE, srmi_tangent.FAMILY_SMOOTH_POLY_ANGLE):
+            self.assertFalse(srmi_tangent.needs_uv(family))
+            self.assertIn(family, srmi_tangent.uv_free_families())
+            self.assertIn(family, srmi_tangent.available_families(None))
+        # A pinned row on a buffer without TEXCOORD writes instead of refusing.
+        dtype = numpy.dtype([('POSITION', 'f4', 3), ('NORMAL', 'f4', 3), ('TANGENT', 'f4', 4)])
+        vb = numpy.zeros(len(POSITIONS), dtype=dtype)
+        vb['POSITION'] = POSITIONS
+        vb['NORMAL'] = (0.0, 0.0, 1.0)
+        vb['TANGENT'] = (0.0, 1.0, 0.0, 1.0)
+        for family in (srmi_tangent.FAMILY_SMOOTH_POLY_ONE, srmi_tangent.FAMILY_SMOOTH_POLY_ANGLE):
+            result = rebuild_tangent_game(vb, TRIANGLES.reshape(-1), 'SRMI', dict(policy=family))
+            expected = srmi_tangent.rebuild_xyz(POSITIONS.astype(numpy.float64), NORMALS, None,
+                                                TRIANGLES, family)
+            numpy.testing.assert_allclose(result['TANGENT'][USED, :3], expected[USED, :3],
+                                          atol=1e-6)
+
+    def test_the_hsr_polygon_families_are_appended_so_old_rows_keep_their_meaning(self):
+        # A callback based enum list persists an integer index, so a new family
+        # may only be appended.  This pins the order the module and the dropdown
+        # hand out, which is what an old blueprint stored.
+        tail = (srmi_tangent.FAMILY_SMOOTH_POLY_ONE, srmi_tangent.FAMILY_SMOOTH_POLY_ANGLE)
+        self.assertEqual(srmi_tangent.FAMILIES[-2:], tail)
+        self.assertEqual(srmi_tangent.POLICIES[-2:], tail)
+        self.assertEqual(policy.row_policies('SRMI')[-2:], tail)
+        with patch('MIMIBlender.blueprint.blueprint_node_tangent_policy.tr',
+                   lambda text: text):
+            items = blueprint_node_tangent_policy._srmi_policy_items(None, None)
+        self.assertEqual(tuple(item[0] for item in items)[-2:], tail)
+
+    def test_the_hsr_polygon_families_are_dropped_where_blender_is_missing(self):
+        # The pairing needs bmesh, so an interpreter without it has to leave
+        # both families out of a measurement instead of failing in the middle
+        # of one, while a rule that was pinned by hand stays a loud failure.
+        self.assertTrue(himi_tangent_poly.available())
+        uvs = UVS.astype(numpy.float64)
+        with patch('MIMIBlender.utils.himi_tangent_poly.available', return_value=False):
+            families = srmi_tangent.available_families(uvs)
+            self.assertNotIn(srmi_tangent.FAMILY_SMOOTH_POLY_ONE, families)
+            self.assertNotIn(srmi_tangent.FAMILY_SMOOTH_POLY_ANGLE, families)
+            rows, _best = srmi_tangent.measure(
+                POSITIONS.astype(numpy.float64), NORMALS, uvs, TRIANGLES,
+                fan_buffer()['TANGENT'].astype(numpy.float64))
+            with self.assertRaises(ValueError):
+                srmi_tangent.rebuild_xyz(POSITIONS.astype(numpy.float64), NORMALS, uvs,
+                                         TRIANGLES, srmi_tangent.FAMILY_SMOOTH_POLY_ANGLE)
+        scored = [row['family'] for row in rows]
+        self.assertNotIn(srmi_tangent.FAMILY_SMOOTH_POLY_ONE, scored)
+        self.assertNotIn(srmi_tangent.FAMILY_SMOOTH_POLY_ANGLE, scored)
+        # The families that need no pairing are still scored, so dropping the
+        # two really is a narrowing and not a refusal.
+        self.assertIn(srmi_tangent.FAMILY_ANGLE, scored)
+
+    def test_the_polygon_rule_is_dropped_where_blender_is_missing(self):
+        # The rule needs Blender's own triangle pairing, so an interpreter
+        # without bmesh has to leave it out of a measurement instead of failing
+        # in the middle of one.
+        self.assertTrue(himi_tangent_poly.available())
+        with patch('MIMIBlender.utils.himi_tangent_poly.available', return_value=False):
+            families = himi_tangent.available_families(UVS.astype(numpy.float64))
+            self.assertNotIn(himi_tangent.FAMILY_SMOOTH_POLY, families)
+            rows, _best = himi_tangent.measure(
+                POSITIONS.astype(numpy.float64), NORMALS, UVS.astype(numpy.float64),
+                TRIANGLES, fan_buffer()['TANGENT'].astype(numpy.float64))
+        self.assertNotIn(himi_tangent.FAMILY_SMOOTH_POLY, [row['family'] for row in rows])
+
+    def test_weld_groups_hands_out_one_representative_per_group(self):
+        # weld_key now delegates to weld_groups, so the two have to keep
+        # agreeing and the representative has to be a real member of its group.
+        positions = POSITIONS.astype(numpy.float64)
+        group, representative = himi_tangent.weld_groups(positions)
+        numpy.testing.assert_array_equal(group, himi_tangent.weld_key(positions))
+        self.assertEqual(len(representative), int(group.max()) + 1)
+        self.assertEqual(len(numpy.unique(representative)), len(representative))
+        numpy.testing.assert_array_equal(group[representative],
+                                        numpy.arange(len(representative)))
+        # The fan fixture welds vertex 0 and vertex 3, which share the origin.
+        self.assertEqual(int(group[0]), int(group[3]))
+
+
 def _run(case):
     """Run one test case class and return its result."""
     return unittest.TextTestRunner(verbosity=2).run(
@@ -1583,7 +2211,8 @@ try:
     # Every class runs even when an earlier one failed, so one Blender start
     # reports the whole picture instead of only the first broken group.
     results = [_run(case) for case in (PolicyNodeTests, GameRebuildTests,
-                                       BufferDispatchTests, ExportPipelineTests)]
+                                       BufferDispatchTests, ExportPipelineTests,
+                                       SmoothPolyTests)]
     if not all(item.wasSuccessful() for item in results):
         raise AssertionError('HIMI / SRMI TANGENT policy regressions failed')
 finally:

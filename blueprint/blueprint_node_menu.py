@@ -1062,23 +1062,6 @@ class MIMIMT_DynamicModMenu(bpy.types.Menu):
         layout.operator("node.add_node", text=tr("ShapeKey Real-time Based Dynamic Mod"), icon='SHAPEKEY_DATA').type = "MIMINode_TimeShapeKey"
 
 
-@translatable
-class MIMIMT_TangentRecalcMenu(bpy.types.Menu):
-    '''Add-menu submenu grouping the per-Submesh TANGENT policy nodes'''
-    bl_idname = "MIMI_MT_tangent_recalc"
-    bl_label = "TANGENT Recalculation"
-
-    def draw(self, context):
-        layout = self.layout
-        # Every TANGENT policy node is listed whatever preset is active.  The
-        # rules were measured per game, and hiding the other two would make a
-        # user believe the feature does not exist for this game at all; a node
-        # that does not match the active preset says so on its own panel.
-        layout.operator("node.add_node", text=tr("GIMI TANGENT Policy"), icon='NORMALS_VERTEX').type = "MIMINode_GIMI_Tangent_Policy"
-        layout.operator("node.add_node", text=tr("HIMI TANGENT Policy"), icon='NORMALS_VERTEX').type = "MIMINode_HIMI_Tangent_Policy"
-        layout.operator("node.add_node", text=tr("SRMI TANGENT Policy"), icon='NORMALS_VERTEX').type = "MIMINode_SRMI_Tangent_Policy"
-
-
 def _draw_cross_ib_entry(layout):
     # A context menu with selected nodes may inherit EXEC_REGION_WIN. Invoke
     # inside a separate row so Blender places this node at the mouse cursor.
@@ -1090,11 +1073,9 @@ def _draw_cross_ib_entry(layout):
 
 
 def _draw_tangent_recalc_entry(layout):
-    # The per-Submesh TANGENT policy nodes live in their own submenu and are
-    # always listed, so the feature is discoverable from every preset.  Keeping
-    # the call in one unconditional helper is what makes that guarantee testable
-    # without a node editor, because a background run has no space to draw in.
-    layout.menu(MIMIMT_TangentRecalcMenu.bl_idname, icon='NORMALS_VERTEX')
+    # Only presets needing manual selection (GIMI / HIMI) expose the recalc node.
+    if GlobalConfig.logic_name in (LogicName.GIMI, LogicName.HIMI):
+        layout.operator("node.add_node", text=tr("Outline & TANGENT Recalc"), icon='NORMALS_VERTEX').type = "MIMINode_Outline_Tangent_Recalc"
 
 
 def draw_node_add_menu(self, context):
@@ -1166,7 +1147,6 @@ def register():
     bpy.utils.register_class(MIMIMT_ObjectContextMenuSub)
     bpy.utils.register_class(MIMIMT_TextureAssignMenu)
     bpy.utils.register_class(MIMIMT_DynamicModMenu)
-    bpy.utils.register_class(MIMIMT_TangentRecalcMenu)
     bpy.types.NODE_MT_add.prepend(draw_node_add_menu)
     # Add to the 3D viewport object context menu.
     bpy.types.VIEW3D_MT_object_context_menu.append(draw_objects_context_menu_add)
@@ -1210,7 +1190,6 @@ def unregister():
     bpy.utils.unregister_class(MIMIMT_ObjectContextMenuSub)
     bpy.utils.unregister_class(MIMIMT_TextureAssignMenu)
     bpy.utils.unregister_class(MIMIMT_DynamicModMenu)
-    bpy.utils.unregister_class(MIMIMT_TangentRecalcMenu)
     bpy.utils.unregister_class(MMT_OT_BatchConnectNodes)
     bpy.utils.unregister_class(MMT_OT_AlignNodes)
     bpy.utils.unregister_class(MMT_OT_ApplySelectedObjectNodeSubmesh)

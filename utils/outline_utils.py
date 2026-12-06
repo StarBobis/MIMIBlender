@@ -111,8 +111,8 @@ def rebuild_outline(vertices, indices, preset, options):
         # Project into the exported smooth TBN basis, leaving TANGENT intact.
         tangent = decode_direction(vb['TANGENT'])
         tangent_xyz = unit_vectors(tangent[:, :3])
-        # The existing Unity packer negates Blender's bitangent sign in w.
-        bitangent = numpy.cross(normal, tangent_xyz) * -tangent[:, 3:4]
+        # Match ZZMITangentUtils bitangent reconstruction: B = cross(N, T) * T_game.w.
+        bitangent = numpy.cross(normal, tangent_xyz) * tangent[:, 3:4]
         projected = numpy.stack((numpy.einsum('ij,ij->i', weld, tangent_xyz), numpy.einsum('ij,ij->i', weld, bitangent)), axis=1)
         angle = numpy.degrees(numpy.arccos(numpy.clip(numpy.einsum('ij,ij->i', weld, normal), -1, 1)))
         projected[angle < float(options.get('gate', 10))] = 0
@@ -225,12 +225,12 @@ def rebuild_outline_exact(vertices, indices, preset, options):
     candidates = []
     best = None
     if reference and options.get('measure', True):
-        # AUTO and the hair preset both score every family, because both need
-        # the measurement to tell the user what the data supports.
-        scored = policy in (tangent_weld.POLICY_AUTO, tangent_weld.POLICY_HAIR)
-        measure_keys = tangent_weld.WELD_KEYS if scored else (weld,)
+        # Measure geometric families for body; also measure stored_normal for hair.
+        include_stored = (policy == tangent_weld.POLICY_HAIR)
+        scored_normals = normals if include_stored else None
+        measure_keys = tangent_weld.WELD_KEYS if policy in (tangent_weld.POLICY_AUTO, tangent_weld.POLICY_HAIR) else (weld,)
         candidates, best = tangent_weld.measure(
-            positions, triangles, stored, stored_normals=normals, weld_keys=measure_keys,
+            positions, triangles, stored, stored_normals=scored_normals, weld_keys=measure_keys,
             precision=precision,
             quantize=lambda values: decode_direction(encode_direction(values, field.dtype)))
 
@@ -238,26 +238,19 @@ def rebuild_outline_exact(vertices, indices, preset, options):
     chosen_weld = weld
     written = True
     if policy == tangent_weld.POLICY_AUTO:
-        if best is None:
-            # No usable reference channel: fall back to the default family.
-            chosen_policy = tangent_weld.WEIGHTS[0]
-        elif best['exact'] >= min_share:
+        if best is not None and best['exact'] >= min_share:
             chosen_policy = best['policy']
             chosen_weld = best['weld']
         else:
-            # Nothing reproduces this channel.  It may be a real tangent, or
-            # the geometry may have changed; either way the imported bytes are
-            # kept instead of being replaced by a rule the data does not
-            # support.  The report says so and the user can pin a family.
-            chosen_policy = tangent_weld.POLICY_KEEP
+            # Force recalculate with default corner-angle weld when checked.
+            chosen_policy = tangent_weld.WEIGHTS[0]
     elif policy == tangent_weld.POLICY_HAIR:
-        # The hair preset never rebuilds a channel the mesh still carries: the
-        # measured hair channels are authored and take contributions from faces
-        # that are not shipped, so a rebuild would replace shipped data with an
-        # approximation.  The measurement still runs, so the row can say which
-        # rule would have reproduced it.  Without an imported channel there is
-        # nothing to keep, and the default family is written instead.
-        chosen_policy = tangent_weld.POLICY_KEEP if reference else tangent_weld.WEIGHTS[0]
+        # User explicitly opted to force-recalculate this Submesh when checked.
+        if best is not None and best['exact'] >= min_share:
+            chosen_policy = best['policy']
+            chosen_weld = best['weld']
+        else:
+            chosen_policy = tangent_weld.WEIGHTS[0]
     # The weights follow the policy that was actually chosen, which AUTO may
     # have changed; a bare family name is its own weight mode.
     chosen_weights = chosen_policy
@@ -390,11 +383,11 @@ def validate_game_tangent_layout(dtype, preset, options):
     is always TANGENT here, whatever the blueprint-level outline target says,
     because a row of these nodes owns that field completely.
 
-    A UV set is only required by the rules that read one: ``KEEP`` writes
-    nothing at all and the UV-free families work from positions and normals, so
-    a layout without TEXCOORD is not an error here.  A row that pins a
-    UV-reading rule on such a layout is refused by :func:`rebuild_tangent_game`
-    when it actually writes, with the same message this function used to raise.
+    A UV set is only required by the rules that read one: the UV-free families
+    work from positions and normals, so a layout without TEXCOORD is not an
+    error here.  A row that pins a UV-reading rule on such a layout is refused
+    by :func:`rebuild_tangent_game` when it actually writes, with the same
+    message this function used to raise.
     """
     from ..i18n.i18n import tr
     from . import himi_tangent, srmi_tangent
@@ -429,19 +422,22 @@ def rebuild_tangent_game(vertices, indices, preset, options):
     module:
 
     ``policy``
-        one of that preset's policies.  ``KEEP`` writes nothing, ``AUTO``
-        measures the stored channel and only rebuilds when a rule reproduces
-        it, ``REBUILD`` always writes, and a family name pins one rule.
+        one of that preset's policies.  A family name pins one rule; ``AUTO``
+        and ``REBUILD`` both score the stored channel and write the best
+        measured rule, or the default family when nothing could be scored.  The
+        export never keeps the imported channel, so a stale ``KEEP`` is
+        normalised to ``AUTO`` and still writes a generated channel.
     ``w_mode``
         how the fourth component is written; the default is the rule the
-        measured family derives itself.
+        measured family derives itself.  A stale ``KEEP_SOURCE`` is normalised
+        to that default for the same reason: it would copy the imported sign.
     ``reference``
         True only when the buffer's TANGENT really is the channel the game
         shipped, which the caller decides from the imported raw attribute.
     ``measure``
-        False when the node was told not to score the candidates.  With a
-        reference channel that is not the same as having none: AUTO then keeps
-        the imported bytes instead of replacing them with the default family.
+        False when the node was told not to score the candidates.  Nothing is
+        scored then, so the default family is written; the imported bytes are
+        read for nothing else and never reach the output.
     ``measure_only``
         score every candidate and write nothing, used by the Measure button.
     ``report_sink``
@@ -465,7 +461,7 @@ def rebuild_tangent_game(vertices, indices, preset, options):
     module = himi_tangent if preset == 'HIMI' else srmi_tangent
 
     # Work on a private copy: the caller's buffer belongs to the export and a
-    # policy that decides to keep the channel must leave it byte-identical.
+    # measurement that writes nothing must leave it byte-identical.
     vb = vertices.copy()
     validate_game_tangent_layout(vb.dtype, preset, options)
     if not len(vb):
@@ -481,24 +477,35 @@ def rebuild_tangent_game(vertices, indices, preset, options):
     # they stay correct after the game-space rotation and after any edit.
     positions = numpy.ascontiguousarray(vb['POSITION'][:, :3])
     normals = decode_direction(vb['NORMAL'])[:, :3]
-    # A mesh without a readable UV set is not an error: KEEP writes nothing and
-    # the UV-free families work from positions and normals.  Only the rules
-    # that read a UV set are narrowed out below.  A morph buffer carries only
-    # the Position-category streams, so the caller can hand over the base rows
-    # of the same vertices; those are the UVs the game really uses for them.
+    # A mesh without a readable UV set is not an error: the UV-free families
+    # work from positions and normals.  Only the rules that read a UV set are
+    # narrowed out below.  A morph buffer carries only the Position-category
+    # streams, so the caller can hand over the base rows of the same vertices;
+    # those are the UVs the game really uses for them.
     uv_source = options.get('uv_source')
     uvs = game_tangent_uv_values(vb if uv_source is None else uv_source)
     field = vb['TANGENT']
-    # The stored channel is decoded once here and used both as the reference
-    # the candidates are scored against and as the source of the fourth
-    # component a KEEP_SOURCE row preserves.
+    # The stored channel is decoded once here and used only as the reference the
+    # candidates are scored against.  No byte of it is written back.
     stored = decode_direction(field)
 
+    # A stale row or an old option dict may still name the two modes that used
+    # to copy the imported channel.  They are normalised here instead of being
+    # honoured, because the export has to leave with an algorithm-derived one.
     policy = options.get('policy', module.POLICY_AUTO)
+    if policy == module.POLICY_KEEP:
+        policy = module.POLICY_AUTO
     w_mode = options.get('w_mode', module.W_MODES[0])
+    if w_mode == module.W_KEEP_SOURCE:
+        w_mode = module.W_MODES[0]
     min_share = float(options.get('auto_min_share', module.DEFAULT_MIN_SHARE))
     measure_only = bool(options.get('measure_only', False))
     reference = bool(options.get('reference', False))
+
+    # The slot family is read from the channel itself, so the node can say
+    # whether a Submesh stores a tangent or a borrowed outline normal - and so
+    # the rule that goes out can be one that derives the same kind of vector.
+    slot = module.classify_slot(stored, normals) if reference else ''
 
     # A caller without a sink still gets a report; it is simply discarded, so
     # the code below never has to test for one.
@@ -514,15 +521,13 @@ def rebuild_tangent_game(vertices, indices, preset, options):
         'scored': int(len(used)),
         'triangles': int(len(triangles)),
         'auto_min_share': min_share,
-        # The slot family is read from the channel itself, so the node can say
-        # whether a Submesh stores a tangent or a borrowed outline normal.
-        'slot': module.classify_slot(stored, normals) if reference else '',
+        'slot': slot,
         'w_histogram': tangent_weld.stored_w_histogram(stored),
         # A rule that cannot derive a direction for a vertex never writes a zero
-        # vector; these three counters say how often that happened and what the
-        # vertex received instead.  They stay zero on a path that writes nothing.
+        # vector: that vertex takes its own normal instead.  Both counters report
+        # that one event - how many rows had no direction, and how many of them
+        # took the fallback - and they stay zero on a path that writes nothing.
         'undefined_directions': 0,
-        'kept_buffer_directions': 0,
         'normal_fallback_directions': 0,
     })
 
@@ -531,8 +536,8 @@ def rebuild_tangent_game(vertices, indices, preset, options):
     # vertices the index buffer references are scored: a loose point left behind
     # by an edit carries no channel to compare and would otherwise lower every
     # share, while a real game mesh references all of its vertices anyway.
-    # Turning measuring off is not the same as having no imported channel: a row
-    # that was not allowed to look at the bytes must never replace them.
+    # Turning measuring off is not the same as having no imported channel: both
+    # write the default rule now, but the report still has to tell them apart.
     measure_enabled = bool(options.get('measure', True))
     candidates = []
     best = None
@@ -542,55 +547,59 @@ def rebuild_tangent_game(vertices, indices, preset, options):
         remap = numpy.full(len(vb), -1, dtype=numpy.int64)
         remap[used] = numpy.arange(len(used), dtype=numpy.int64)
         # Without a readable UV set only the rules that need none are scored,
-        # so a mesh that carries no UV is measured instead of refused.
-        available = module.FAMILIES if uvs is not None else module.uv_free_families()
+        # so a mesh that carries no UV is measured instead of refused.  The
+        # module also drops a rule its interpreter cannot build, which is how
+        # the HI3 source-polygon rule stays out of an offline measurement.
+        available = module.available_families(uvs)
         candidates, best = module.measure(
             positions[used], normals[used],
             None if uvs is None else uvs[used], remap[triangles], stored[used],
             quantize=lambda values: decode_direction(encode_direction(values, field.dtype)),
             families=available)
 
-    # A policy that names a family writes it; AUTO and REBUILD resolve the
-    # family first, and KEEP leaves the imported bytes alone.
-    chosen = policy
-    written = True
-    if policy == module.POLICY_AUTO:
-        if reference and not measure_enabled:
-            # The node was told not to measure, so there is no evidence to
-            # rebuild from.  AUTO promises to replace the channel only when a
-            # rule reproduces it, so the imported bytes stay exactly as they
-            # are; the report says why instead of blaming the data.
-            chosen = module.POLICY_KEEP
-            written = False
-        elif best is None:
-            # No usable reference channel: fall back to the default family.
-            chosen = module.DEFAULT_FAMILY
-        elif best['exact'] >= min_share:
-            chosen = best['family']
-        else:
-            # Nothing reproduces this channel.  It may be a borrowed outline
-            # normal, or the geometry may have changed; either way the imported
-            # bytes are kept instead of being replaced by a rule the data does
-            # not support.  The report says so and the user can pin a family.
-            chosen = module.POLICY_KEEP
-            # Nothing may be written here: KEEP is a policy, not a family, so
-            # the rebuild below would be asked for a family that does not exist.
-            written = False
-    elif policy == module.POLICY_REBUILD:
-        # The user asked for a rebuild, so the best measured rule is written
-        # even when it does not reach the share AUTO would require.
-        chosen = best['family'] if best is not None else module.DEFAULT_FAMILY
-    elif policy == module.POLICY_KEEP:
-        written = False
+    # The export never keeps the imported channel.  A row that pins a family
+    # writes it; every other policy resolves the family from the data and writes
+    # that too, so the only thing left to decide is which rule goes out.  The
+    # measurement ranks every family by how well it reproduces the channel, but
+    # a family that derives the other kind of vector would write a normal where
+    # the shader reads a tangent (or a tangent where the outline shader reads a
+    # normal), so the rule that goes out is the best one whose output kind
+    # matches the slot.  The overall best stays in the report.  The measurement
+    # still says whether that rule reproduces the channel - that is what
+    # ``established`` reports - but it no longer gates the write.  A mesh whose
+    # slot stores a tangent but carries no readable UV set has no rule of that
+    # kind to build at all; the fallback below writes one of the other kind and
+    # the report says so through ``kind_mismatch``.
+    default_family = module.default_family() if preset == 'SRMI' and hasattr(module, 'default_family') else module.DEFAULT_FAMILY
+    slot_best = module.pick_for_slot(candidates, slot) if candidates else None
+    if policy in module.FAMILIES:
+        chosen = policy
+    else:
+        chosen = slot_best['family'] if slot_best is not None else default_family
 
     # A rule that reads a UV set cannot be built on a mesh that carries none.
     # An explicit pin is a configuration error and stays a loud failure, but a
-    # row that resolves its rule from the data must never take the whole export
-    # down: it keeps the buffer and says why.
+    # row that resolves its rule from the data takes a rule this mesh really
+    # supports instead of taking the whole export down.
     uv_missing = bool(uvs is None and module.needs_uv(chosen))
-    if uv_missing and policy in (module.POLICY_AUTO, module.POLICY_REBUILD):
-        chosen = module.POLICY_KEEP
-        written = False
+    if uv_missing and policy not in module.FAMILIES:
+        buildable = module.available_families(uvs)
+        if default_family in buildable:
+            chosen = default_family
+        elif buildable:
+            chosen = buildable[0]
+        else:
+            # No rule at all can be derived from this layout, so refusing is the
+            # only honest answer left.
+            raise ValueError(tr('The TANGENT rebuild needs a TEXCOORD field'))
+        uv_missing = False
+
+    # Two ways the rule that goes out can derive the other kind of vector than
+    # the slot stores: the user pinned such a rule, or the slot stores a tangent
+    # while the buffer carries no UV set, so no rule of that kind can be built.
+    # Either way the report says so instead of leaving the row looking consistent.
+    allowed = module.families_for_slot(slot)
+    kind_mismatch = bool(allowed is not None and chosen not in allowed)
 
     # The report is completed before any early return, so a measurement that
     # writes nothing still tells the node what it found.
@@ -598,15 +607,22 @@ def rebuild_tangent_game(vertices, indices, preset, options):
         'policy_used': chosen,
         'candidates': candidates,
         'best': best,
-        'established': bool(best is not None and best['exact'] >= min_share),
-        'written': bool(written and not measure_only),
+        # The row an unpinned export really writes: the best candidate whose
+        # output kind matches the slot, which is not always the overall best.
+        'best_for_slot': slot_best,
+        # True when no rule of the slot's own kind could be built, so the rule
+        # that went out derives the other kind of vector.
+        'kind_mismatch': kind_mismatch,
+        'established': bool(slot_best is not None and slot_best['exact'] >= min_share),
+        # A refusal below writes nothing, so the report must not claim it did.
+        'written': bool(not measure_only and not uv_missing),
         # A report that scored nothing because measuring was switched off must
         # never be read as "this mesh carries no imported channel".
         'measure_disabled': bool(reference and not measure_enabled),
         # True when the resolved rule needed a UV set this mesh does not have.
         'uv_missing': uv_missing,
     })
-    if measure_only or not written:
+    if measure_only:
         return vb
 
     # Nothing above needs a UV set, but the rule that was chosen may: a pinned
@@ -614,41 +630,124 @@ def rebuild_tangent_game(vertices, indices, preset, options):
     # that really cannot be built, and it says so instead of writing nonsense.
     if uv_missing:
         raise ValueError(tr('The TANGENT rebuild needs a TEXCOORD field'))
-    # A morph or an edited mesh has no shipped sign to keep, so KEEP_SOURCE
-    # falls back to the rule itself when the field carries no fourth component.
-    source_w = stored[:, 3] if stored.shape[1] >= 4 else None
-    generated = module.rebuild(positions, normals, uvs, triangles, chosen,
-                               w_mode=w_mode, source_w=source_w)
+    # The fourth component is derived by the rule as well: handing the stored
+    # sign to the rebuild would copy a byte of the imported channel into the
+    # export, which is exactly what this path no longer does.
+    generated = module.rebuild(positions, normals, uvs, triangles, chosen, w_mode=w_mode)
     # A rule can leave a vertex with no direction at all.  A UV-degenerate
     # triangle contributes nothing, so a vertex whose every incident triangle is
     # degenerate has no UV derivative, and a weld group whose weighted sum
     # cancels can fall back to a zero-area face normal.  A zero vector is not a
-    # tangent, so such a vertex keeps the direction the buffer already carries -
-    # the imported channel on a mesh that has one - and only falls back to the
-    # vertex's own normal when the buffer carries none.  The measurement above
-    # still scored those rows as not reproduced, so a rule is never credited for
-    # bytes it did not derive.  Both events are counted in the report.
+    # tangent, so such a vertex takes the vertex's own normal - the only
+    # direction this buffer still carries that no rule has to derive.  The
+    # measurement above still scored those rows as not reproduced, so a rule is
+    # never credited for bytes it did not derive.  Both events are counted in
+    # the report.
     direction = generated[:, :3]
     undefined = numpy.linalg.norm(direction, axis=1) <= 1e-12
-    kept = undefined & (numpy.linalg.norm(stored[:, :3], axis=1) > 1e-12)
-    invented = undefined & ~kept
     report.update({
-        'undefined_directions': int(undefined[used].sum()),
-        'kept_buffer_directions': int(kept[used].sum()),
-        'normal_fallback_directions': int(invented[used].sum()),
+        'undefined_directions': int(undefined.sum()),
+        'normal_fallback_directions': int(undefined.sum()),
     })
-    # Only the vertices the index buffer references are written, and a vertex
-    # that keeps the buffer's own direction is left byte-identical instead of
-    # being decoded and encoded again.
-    rows = used[~kept[used]]
+    # Every row of the buffer is written, not only the ones the index buffer
+    # references: a row left alone would still carry the imported bytes, and the
+    # export no longer keeps any of them.  A rule has no direction for a row no
+    # triangle touches, so that row takes the vertex normal like any other
+    # undefined row, and the rule still derives its sign.
+    rows = numpy.arange(len(vb))
     values = numpy.array(direction[rows], dtype=numpy.float64, copy=True)
-    invented_rows = invented[rows]
-    if invented_rows.any():
+    undefined_rows = undefined[rows]
+    if undefined_rows.any():
         normal_length = numpy.linalg.norm(normals[rows], axis=1, keepdims=True)
-        values[invented_rows] = (normals[rows] / numpy.maximum(normal_length, 1e-20))[invented_rows]
+        values[undefined_rows] = (normals[rows] / numpy.maximum(normal_length, 1e-20))[undefined_rows]
     field[rows, :3] = encode_direction(values, field.dtype)
     if field.shape[1] >= 4 and generated.shape[1] >= 4:
         field[rows, 3] = encode_direction(generated[rows, 3], field.dtype)
+    if field.shape[1] > 4:
+        # No game layout stores more than four components, but a field that does
+        # must not keep the imported bytes in the ones no rule derives.
+        field[rows, 4:] = 0
+    return vb
+
+
+def _apply_normal_fallback(direction, normals):
+    """Replace zero-length directions with normalized vertex normals."""
+    out = numpy.array(direction, dtype=numpy.float64, copy=True)
+    undefined = numpy.linalg.norm(out, axis=1) <= 1e-12
+    if undefined.any():
+        nlen = numpy.linalg.norm(normals, axis=1, keepdims=True)
+        n_unit = normals / numpy.maximum(nlen, 1e-20)
+        out[undefined] = n_unit[undefined]
+    return out
+
+
+def _encode_color_normal(directions, dtype):
+    """Encode unit smooth normals into COLOR.rgb [0, 1] preserving integer ranges."""
+    rgb01 = numpy.clip(numpy.asarray(directions, dtype=numpy.float64)[:, :3] * 0.5 + 0.5, 0.0, 1.0)
+    if dtype.kind == 'u':
+        return numpy.rint(rgb01 * numpy.iinfo(dtype).max).astype(dtype)
+    if dtype.kind == 'i':
+        return numpy.rint(numpy.clip(directions[:, :3], -1.0, 1.0) * numpy.iinfo(dtype).max).astype(dtype)
+    return rgb01.astype(dtype)
+
+
+def rebuild_himi_preset(vertices, indices, preset_mode, options=None):
+    """Rebuild HI3 TANGENT (and 2.0 COLOR.rgb outline normals) for a simple preset."""
+    from ..i18n.i18n import tr
+    from . import himi_tangent
+
+    if preset_mode not in himi_tangent.SIMPLE_PRESETS:
+        raise ValueError("unknown HI3 simple preset %r" % (preset_mode,))
+
+    options = options or {}
+    vb = vertices.copy()
+    validate_game_tangent_layout(vb.dtype, 'HIMI', {'policy': preset_mode})
+    if not len(vb):
+        return vb
+
+    index = numpy.asarray(indices, dtype=numpy.int64).reshape(-1)
+    if len(index) % 3 or numpy.any(index < 0) or numpy.any(index >= len(vb)):
+        raise ValueError(tr('Outline rebuild requires valid triangle indices'))
+    triangles = index.reshape(-1, 3)
+
+    positions = numpy.ascontiguousarray(vb['POSITION'][:, :3])
+    normals = decode_direction(vb['NORMAL'])[:, :3]
+    uv_source = options.get('uv_source')
+    uvs = game_tangent_uv_values(vb if uv_source is None else uv_source)
+
+    field = vb['TANGENT']
+    if preset_mode == himi_tangent.PRESET_1_0:
+        smooth = _apply_normal_fallback(
+            himi_tangent.smooth_outline_normal(positions, triangles, uvs), normals)
+        field[:, :3] = encode_direction(smooth, field.dtype)
+        if field.shape[1] >= 4:
+            field[:, 3] = encode_direction(numpy.full(len(vb), -1.0), field.dtype)
+        if field.shape[1] > 4:
+            field[:, 4:] = 0
+        return vb
+
+    # PRESET_2_0 and PRESET_2_0_TANGENT_ONLY both write Unity ImportMeshUtility PART2 tangents.
+    if uvs is None:
+        raise ValueError(tr('The TANGENT rebuild needs a TEXCOORD field'))
+    generated = himi_tangent.tangents_part2(positions, normals, uvs, triangles)
+    tan_xyz = _apply_normal_fallback(generated[:, :3], normals)
+    field[:, :3] = encode_direction(tan_xyz, field.dtype)
+    if field.shape[1] >= 4:
+        w_out = numpy.where(numpy.linalg.norm(generated[:, :3], axis=1) <= 1e-12, 1.0, generated[:, 3])
+        field[:, 3] = encode_direction(w_out, field.dtype)
+    if field.shape[1] > 4:
+        field[:, 4:] = 0
+
+    if (preset_mode == himi_tangent.PRESET_2_0
+            and not options.get('skip_color', False)
+            and 'COLOR' in (vb.dtype.names or ())
+            and vb['COLOR'].ndim == 2
+            and vb['COLOR'].shape[1] >= 3):
+        color_field = vb['COLOR']
+        smooth = _apply_normal_fallback(
+            himi_tangent.smooth_outline_normal(positions, triangles, uvs), normals)
+        color_field[:, :3] = _encode_color_normal(smooth, color_field.dtype)
+
     return vb
 
 
@@ -656,18 +755,30 @@ def game_options_for_shape_key(options, preset):
     """Return the option copy a shape-key morph must be rebuilt with.
 
     A morph has no channel of its own to measure, so AUTO and REBUILD follow
-    the family the base buffer ended up with, and a base that kept its imported
-    bytes keeps them in the morph too.
+    the family the base buffer ended up with.  A base always writes a family, so
+    the morph always has one to follow; without a base report the default family
+    is used, because a morph must not export an imported channel either.
     """
     from . import himi_tangent, srmi_tangent
 
     module = himi_tangent if preset == 'HIMI' else srmi_tangent
     resolved = dict(options or {})
+    if preset == 'HIMI' and resolved.get('policy') in himi_tangent.SIMPLE_PRESETS:
+        resolved['skip_color'] = True
+        resolved['report_sink'] = {}
+        resolved['reference'] = False
+        resolved['measure'] = False
+        resolved['measure_only'] = False
+        return resolved
+
     base_report = resolved.get('report_sink') if isinstance(options, dict) else None
     if resolved.get('policy') in (module.POLICY_AUTO, module.POLICY_REBUILD):
-        # Without a base report nothing was measured, so the safe answer is to
-        # keep whatever the morph buffer already carries.
-        resolved['policy'] = (base_report or {}).get('policy_used') or module.POLICY_KEEP
+        used = (base_report or {}).get('policy_used')
+        fallback = module.default_family() if preset == 'SRMI' and hasattr(module, 'default_family') else module.DEFAULT_FAMILY
+        # A report written before the keep option was removed may still name it,
+        # and an empty one says nothing, so both fall back to the default rule.
+        resolved['policy'] = (fallback if used in (None, '', module.POLICY_KEEP)
+                              else used)
     # A fresh sink keeps the morph from overwriting the report the node shows.
     resolved['report_sink'] = {}
     resolved['reference'] = False
@@ -684,6 +795,8 @@ def rebuild_outline_for_options(vertices, indices, preset, options):
     policy = (options or {}).get('policy')
     if preset == 'GIMI' and tangent_weld.is_exact_policy(policy):
         return rebuild_outline_exact(vertices, indices, preset, options)
+    if preset == 'HIMI' and policy in himi_tangent.SIMPLE_PRESETS:
+        return rebuild_himi_preset(vertices, indices, policy, options)
     # The HI3 and HSR rules were measured on their own games, so another preset
     # keeps the shared rebuild even if a stale blueprint still carries the rows.
     if preset == 'HIMI' and policy in himi_tangent.POLICIES:

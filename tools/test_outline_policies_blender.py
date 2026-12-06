@@ -103,38 +103,36 @@ class OutlinePolicyTests(unittest.TestCase):
         GlobalConfig.logic_name = LogicName.GIMI
         vb, ib = fixture()
         game = SimpleNamespace(OrderedFullElementList=['POSITION', 'NORMAL', 'TANGENT', 'COLOR'])
-        obj = {'3DMigoto:RecalculateTANGENT': True}
+        obj = {}
         off = ObjBufferHelper.apply_outline_policy(obj, vb, ib, game, DTYPE, {'mode': 'OFF'})
         self.assertEqual(off.tobytes(), vb.tobytes())
-        # Compare actual old production calls with the compatibility dispatcher.
-        with patch.object(ObjBufferHelper, 'average_normal_color', side_effect=lambda obj, vertices, *args: vertices):
-            expected = ObjBufferHelper.average_normal_tangent_xxmi(obj, vb, ib, game, DTYPE)
-            actual = ObjBufferHelper.apply_outline_policy(obj, vb, ib, game, DTYPE, {'mode': 'LEGACY'})
-        self.assertEqual(actual.tobytes(), expected.tobytes())
+        # Without an explicit GIMI recalc row, imported TANGENT/COLOR stay intact.
+        untouched = ObjBufferHelper.apply_outline_policy(obj, vb, ib, game, DTYPE, {})
+        self.assertEqual(untouched.tobytes(), vb.tobytes())
 
-    def test_selected_output_snapshot_reaches_real_buffer_builder(self):
+    def test_selected_output_snapshot_reaches_simplified_recalc_node(self):
         GlobalConfig.logic_name = LogicName.GIMI
         tree = bpy.data.node_groups.new('outline_policy_fixture', MIMIBlueprintTree.bl_idname)
         self.addCleanup(bpy.data.node_groups.remove, tree)
-        first = tree.nodes.new('MIMINode_Result_Output')
-        second = tree.nodes.new('MIMINode_Result_Output')
-        second.outline_mode = 'MODERN'
-        second.outline_precision = 7
-        model = BluePrintModel(tree=tree, output_node=second)
-        self.assertEqual(first.outline_mode, 'LEGACY')
-        self.assertEqual(model.outline_options['precision'], 7)
+        output_node = tree.nodes.new('MIMINode_Result_Output')
+        recalc_node = tree.nodes.new('MIMINode_Outline_Tangent_Recalc')
+        row = recalc_node.rows.add()
+        row.enabled = True
+        row.submesh_name = 'LOD0.12345678-0'
+        row.gimi_mode = 'BODY'
+        model = BluePrintModel(tree=tree, output_node=output_node)
+        options = model._resolve_outline_options(None, 'LOD0.12345678-0', [])
         vb, ib = fixture()
         mesh = bpy.data.meshes.new('outline_buffer_fixture')
         mesh.from_pydata(vb['POSITION'].tolist(), [], [(0, 1, 2), (3, 4, 5)])
         self.addCleanup(bpy.data.meshes.remove, mesh)
         game = SimpleNamespace(CategoryStrideDict={'All': DTYPE.itemsize}, get_real_category_stride_dict=lambda: {'All': DTYPE.itemsize})
-        # The real builder retains the vertex IDs and ownership map while applying
-        # the node snapshot to the category bytes before slicing the output.
-        indices, categories, mapping = ObjBufferHelper.calc_index_vertex_buffer_unified(mesh, vb, {}, game, DTYPE, model.outline_options)
+        indices, categories, mapping = ObjBufferHelper.calc_index_vertex_buffer_unified(mesh, vb, {}, game, DTYPE, options)
         self.assertEqual(indices, ib.tolist())
         self.assertEqual(mapping, {i: i for i in range(6)})
         packed = numpy.frombuffer(categories['All'].tobytes(), dtype=DTYPE)
         numpy.testing.assert_allclose(packed['TANGENT'][0, :3], [2 / numpy.sqrt(13), 0, 3 / numpy.sqrt(13)], atol=1e-6)
+        numpy.testing.assert_array_equal(packed['TANGENT'][:, 3], -1.0)
 
     def test_mmt_marks_survive_metadata_and_reach_slotfix(self):
         GlobalConfig.logic_name = LogicName.ZZMI
@@ -188,10 +186,10 @@ class OutlinePolicyTests(unittest.TestCase):
                         ('TEXCOORD', 'R32G32_FLOAT', 8, 'Texcoord'))]
         metadata = SimpleNamespace(MatchCS='', MatchUAVBytes=0, JsonDict={'CategoryBufferList': [{'D3D11ElementList': elements}]})
         models = []
-        for mode in ('OFF', 'MODERN'):
+        for opt in ({'mode': 'OFF'}, {'policy': 'AUTO', 'weld': 'BITWISE', 'precision': 8, 'w_mode': 'GAME_MINUS_ONE'}):
             draw = DrawCallModel(obj_name=obj.name, submesh_name='LOD0.12345678-0')
             with patch('MIMIBlender.model.submesh_model.MMTWorkSpace.check_and_get_submesh_json_path', return_value='fixture.json'), patch('MIMIBlender.model.submesh_model.SubmeshJson', return_value=metadata), patch('MIMIBlender.utils.export_utils.BlueprintExportHelper.get_current_shapekeyname_mkey_dict', return_value={'Bend': SimpleNamespace()}):
-                models.append(SubMeshModel(drawcall_model_list=[draw], outline_options=dict(self.options, mode=mode)))
+                models.append(SubMeshModel(drawcall_model_list=[draw], outline_options=opt))
         self.assertEqual(models[0].ib, models[1].ib)
         self.assertNotEqual(models[0].category_buffer_dict['Position'].tobytes(), models[1].category_buffer_dict['Position'].tobytes())
         self.assertEqual(source, [tuple(vertex.co) for vertex in mesh.vertices])

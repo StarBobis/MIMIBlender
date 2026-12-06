@@ -957,313 +957,6 @@ class ObjBufferHelper:
 
 
     @staticmethod
-    def average_normal_color(obj,indexed_vertices,d3d11_game_type:D3D11GameType,dtype):
-        '''
-        Nico: arithmetic-average normalized normals; the method used by HI3 2.0 characters
-        '''
-        if D3D11Semantic.COLOR not in d3d11_game_type.OrderedFullElementList:
-            return indexed_vertices
-        allow_calc = False
-        if MIMIGlobalProperties.recalculate_color():
-            allow_calc = True
-        elif obj.get("3DMigoto:RecalculateCOLOR",False): 
-            allow_calc = True
-        if not allow_calc:
-            return indexed_vertices
-
-        # Start recalculating COLOR
-        TimerUtils.Start("Recalculate COLOR")
-
-        # No need to worry about the efficiency of this conversion; it is very fast
-        vb = bytearray()
-        for vertex in indexed_vertices:
-            vb += bytes(vertex)
-        vb = numpy.frombuffer(vb, dtype = dtype)
-
-        # First extract all unique positions and create an index mapping
-        unique_positions, position_indices = numpy.unique(
-            [tuple(val['POSITION']) for val in vb], 
-            return_inverse=True, 
-            axis=0
-        )
-
-        # Initialize the accumulated normals and counters to zero
-        accumulated_normals = numpy.zeros((len(unique_positions), 3), dtype=float)
-        counts = numpy.zeros(len(unique_positions), dtype=int)
-
-        # Accumulate normals and increment the counters (vb is assumed to be a list here)
-        for i, val in enumerate(vb):
-            accumulated_normals[position_indices[i]] += numpy.array(val['NORMAL'], dtype=float)
-            counts[position_indices[i]] += 1
-
-        # Normalize the normals of all positions in one pass
-        mask = counts > 0
-        average_normals = numpy.zeros_like(accumulated_normals)
-        average_normals[mask] = (accumulated_normals[mask] / counts[mask][:, None])
-
-        # Normalize into [0,1], then map to color values
-        normalized_normals = ((average_normals + 1) / 2 * 255).astype(numpy.uint8)
-
-        # Update the color data
-        new_color = []
-        for i, val in enumerate(vb):
-            color = [0, 0, 0, val['COLOR'][3]]  # Preserve the original Alpha channel
-            
-            if mask[position_indices[i]]:
-                color[:3] = normalized_normals[position_indices[i]]
-
-            new_color.append(color)
-
-        # Convert the new color list into a NumPy array
-        new_color_array = numpy.array(new_color, dtype=numpy.uint8)
-
-        # Update the color data in vb
-        for i, val in enumerate(vb):
-            val['COLOR'] = new_color_array[i]
-
-        TimerUtils.End("Recalculate COLOR")
-        return vb
-
-    @staticmethod
-    def _decode_normalized_field(values):
-        values = numpy.asarray(values)
-        value_dtype = values.dtype
-        if numpy.issubdtype(value_dtype, numpy.signedinteger):
-            return values.astype(numpy.float32) / numpy.iinfo(value_dtype).max
-        if numpy.issubdtype(value_dtype, numpy.unsignedinteger):
-            return values.astype(numpy.float32) / numpy.iinfo(value_dtype).max * 2.0 - 1.0
-        return values.astype(numpy.float32)
-
-    @staticmethod
-    def _encode_normalized_field(values, target_dtype):
-        """Pack normalized directions for a structured vertex-buffer field."""
-        values = numpy.asarray(values, dtype=numpy.float32)
-        target_dtype = numpy.dtype(target_dtype)
-        if numpy.issubdtype(target_dtype, numpy.signedinteger):
-            scale = numpy.iinfo(target_dtype).max
-            return numpy.rint(numpy.clip(values, -1.0, 1.0) * scale).astype(target_dtype)
-        if numpy.issubdtype(target_dtype, numpy.unsignedinteger):
-            scale = numpy.iinfo(target_dtype).max
-            return numpy.rint((numpy.clip(values, -1.0, 1.0) * 0.5 + 0.5) * scale).astype(target_dtype)
-        return values.astype(target_dtype)
-    
-
-
-    @staticmethod
-    def average_normal_tangent(obj,indexed_vertices,d3d11_game_type,dtype):
-        '''
-        Nico: every miHoYo/HoYoverse game can use this, as can the old CPU-pre-skinning presets; except HI3 2.0's new characters.
-        Although it can achieve a similar effect, it still cannot perfectly recover the model's own TANGENT data; body outlines only reach about 99% similarity.
-        Tests show that hair outlines are neither a simple vector normalization nor an arithmetic-average normalization.
-        '''
-        # TimerUtils.Start("Recalculate TANGENT")
-
-        if D3D11Semantic.TANGENT not in d3d11_game_type.OrderedFullElementList:
-            return indexed_vertices
-        allow_calc = False
-        if MIMIGlobalProperties.recalculate_tangent():
-            allow_calc = True
-        elif obj.get("3DMigoto:RecalculateTANGENT",False): 
-            allow_calc = True
-        
-        if not allow_calc:
-            return indexed_vertices
-        
-        # No need to worry about the efficiency of this conversion; it is very fast
-        vb = bytearray()
-        for vertex in indexed_vertices:
-            vb += bytes(vertex)
-        vb = numpy.frombuffer(vb, dtype = dtype)
-
-        # Start recalculating TANGENT
-        positions = numpy.array([val['POSITION'] for val in vb])
-        normals = numpy.array([val['NORMAL'] for val in vb], dtype=float)
-
-        # Sort the positions so that identical positions end up adjacent
-        sort_indices = numpy.lexsort(positions.T)
-        sorted_positions = positions[sort_indices]
-        sorted_normals = normals[sort_indices]
-
-        # Find where the position changes, i.e. where we need to split groups
-        group_indices = numpy.flatnonzero(numpy.any(sorted_positions[:-1] != sorted_positions[1:], axis=1))
-        group_indices = numpy.r_[0, group_indices + 1, len(sorted_positions)]
-
-        # Accumulate normals and compute the counts
-        unique_positions = sorted_positions[group_indices[:-1]]
-        accumulated_normals = numpy.add.reduceat(sorted_normals, group_indices[:-1], axis=0)
-        counts = numpy.diff(group_indices)
-
-        # Normalize the accumulated normal vectors
-        normalized_normals = accumulated_normals / numpy.linalg.norm(accumulated_normals, axis=1)[:, numpy.newaxis]
-        normalized_normals[numpy.isnan(normalized_normals)] = 0  # Handle division-by-zero errors that any zero vector could cause
-
-        # Build the result dictionary
-        position_normal_dict = dict(zip(map(tuple, unique_positions), normalized_normals))
-
-        # TimerUtils.End("Recalculate TANGENT")
-
-        # Fetch all positions and convert them to tuples for dictionary lookup
-        positions = [tuple(pos) for pos in vb['POSITION']]
-
-        # Fetch the matching normalized normals from the dictionary
-        normalized_normals = numpy.array([position_normal_dict[pos] for pos in positions])
-
-        # Compute w and adjust the tangent's fourth component
-        if LogicName.uses_raw_vertex_attributes(GlobalConfig.logic_name):
-            # Raw-byte round-trip path (GIMI and SRMI): decode/encode through
-            # the normalized-field helpers so that integer (SNORM/UNORM)
-            # TANGENT formats stay lossless.
-            tangent_dtype = vb['TANGENT'].dtype
-            tangent_values = ObjBufferHelper._decode_normalized_field(vb['TANGENT'])
-            w = numpy.where(tangent_values[:, 3] >= 0, -1.0, 1.0)
-
-            vb['TANGENT'][:, :3] = ObjBufferHelper._encode_normalized_field(normalized_normals, tangent_dtype)
-            vb['TANGENT'][:, 3] = ObjBufferHelper._encode_normalized_field(w, tangent_dtype)
-        else:
-            # Legacy path for every other game preset: treat the TANGENT field
-            # as plain float and write the values back directly.
-            w = numpy.where(vb['TANGENT'][:, 3] >= 0, -1.0, 1.0)
-
-            # Update the TANGENT components; note that this slicing assumes
-            # the TANGENT field has exactly four components.
-            vb['TANGENT'][:, :3] = normalized_normals
-            vb['TANGENT'][:, 3] = w
-
-        # TimerUtils.End("Recalculate TANGENT")
-
-        return vb
-
-    @staticmethod
-    def average_normal_tangent_xxmi(obj, indexed_vertices, flattened_ib, d3d11_game_type, dtype, rounding_precision: int = 4):
-        '''
-        Recalculate TANGENT.xyz with XXMI's angle-weighted outline approach.
-        Only xyz is replaced here; w keeps the handling convention of the current export path.
-        '''
-        if D3D11Semantic.TANGENT not in d3d11_game_type.OrderedFullElementList:
-            return indexed_vertices
-
-        allow_calc = False
-        if MIMIGlobalProperties.recalculate_tangent():
-            allow_calc = True
-        elif obj.get("3DMigoto:RecalculateTANGENT",False):
-            allow_calc = True
-
-        if not allow_calc:
-            return indexed_vertices
-
-        vb = bytearray()
-        for vertex in indexed_vertices:
-            vb += bytes(vertex)
-        vb = numpy.frombuffer(vb, dtype=dtype)
-
-        if len(vb) == 0 or len(flattened_ib) < 3 or D3D11Semantic.POSITION not in vb.dtype.names or D3D11Semantic.TANGENT not in vb.dtype.names:
-            return vb
-
-        positions = numpy.asarray(vb['POSITION'], dtype=numpy.float32)
-
-        # Only the raw-byte round-trip presets (GIMI and SRMI) handle integer
-        # (SNORM/UNORM) TANGENT formats through the lossless decode/encode
-        # helpers. Every other game preset must keep the legacy float-only
-        # behavior completely unchanged.
-        use_lossless_fields = LogicName.uses_raw_vertex_attributes(GlobalConfig.logic_name)
-        if use_lossless_fields:
-            tangent_dtype = vb['TANGENT'].dtype
-            tangents = ObjBufferHelper._decode_normalized_field(vb['TANGENT'])
-        else:
-            tangents = numpy.asarray(vb['TANGENT'], dtype=numpy.float32)
-
-        if positions.ndim != 2 or positions.shape[1] < 3 or tangents.ndim != 2 or tangents.shape[1] < 3:
-            return vb
-
-        def unit_vector(vector_array: numpy.ndarray) -> numpy.ndarray:
-            norms = numpy.linalg.norm(vector_array, axis=1, keepdims=True)
-            norms = numpy.where(norms == 0, 1, norms)
-            return vector_array / norms
-
-        def calc_angle(edge_a: numpy.ndarray, edge_b: numpy.ndarray) -> numpy.ndarray:
-            vector_a = numpy.abs(unit_vector(edge_a))
-            vector_b = numpy.abs(unit_vector(edge_b))
-            return numpy.arccos(
-                numpy.clip(
-                    numpy.einsum("ij,ij->i", vector_a, vector_b),
-                    -1,
-                    1,
-                )
-            )
-
-        ib_data = numpy.asarray(flattened_ib, dtype=numpy.int32)
-        valid_triangle_index_count = (len(ib_data) // 3) * 3
-        if valid_triangle_index_count == 0:
-            return vb
-
-        ib_data = ib_data[:valid_triangle_index_count]
-        if ib_data.max(initial=-1) >= len(vb) or ib_data.min(initial=0) < 0:
-            return vb
-
-        loops_coord = positions[ib_data, 0:3]
-        triangles = loops_coord.reshape(-1, 3, 3)
-
-        edge0 = triangles[:, 1] - triangles[:, 2]
-        edge1 = triangles[:, 2] - triangles[:, 0]
-        edge2 = triangles[:, 0] - triangles[:, 1]
-
-        angle0 = calc_angle(edge2, edge1)
-        angle1 = calc_angle(edge0, edge2)
-        angle2 = calc_angle(edge1, edge0)
-
-        loops_angle = numpy.zeros((len(triangles), 3), dtype=numpy.float32)
-        loops_angle[:, 0] = angle0
-        loops_angle[:, 1] = angle1
-        loops_angle[:, 2] = angle2
-
-        faces_normal = unit_vector(numpy.cross(edge0, edge1))
-        loops_face_normal = faces_normal.repeat(3, axis=0)
-
-        loops_round_coord = numpy.round(loops_coord, rounding_precision)
-        loops_weighted_normal = loops_face_normal * loops_angle.reshape(-1, 1)
-
-        _, unique_indices, unique_inverse = numpy.unique(
-            loops_round_coord,
-            axis=0,
-            return_index=True,
-            return_inverse=True,
-        )
-
-        accumulated_normals = numpy.zeros((len(unique_indices), 3), dtype=numpy.float32)
-        numpy.add.at(accumulated_normals, unique_inverse, loops_weighted_normal)
-
-        accumulated_magnitudes = numpy.linalg.norm(accumulated_normals, axis=1, keepdims=True)
-        fallback_normals = loops_face_normal[unique_indices]
-        accumulated_normals = numpy.where(
-            accumulated_magnitudes < 1e-6,
-            fallback_normals,
-            accumulated_normals,
-        )
-
-        outline_vectors = tangents[:, 0:3].copy()
-        outline_vectors[ib_data] = unit_vector(accumulated_normals[unique_inverse])
-
-        if use_lossless_fields:
-            # Raw-byte round-trip path (GIMI and SRMI): re-encode through the
-            # normalized-field helper so that integer TANGENT formats
-            # round-trip without precision loss.
-            vb['TANGENT'][:, :3] = ObjBufferHelper._encode_normalized_field(outline_vectors, tangent_dtype)
-        else:
-            # Legacy path: write the float outline vectors back directly.
-            vb['TANGENT'][:, :3] = outline_vectors
-
-        if tangents.shape[1] >= 4:
-            if use_lossless_fields:
-                w = numpy.where(tangents[:, 3] >= 0, -1.0, 1.0)
-                vb['TANGENT'][:, 3] = ObjBufferHelper._encode_normalized_field(w, tangent_dtype)
-            else:
-                # Legacy path: read and write the fourth component as plain float.
-                w = numpy.where(vb['TANGENT'][:, 3] >= 0, -1.0, 1.0)
-                vb['TANGENT'][:, 3] = w
-
-        return vb
-
-    @staticmethod
     def _has_raw_tangent_reference(obj, game_type):
         """Return True when this mesh still carries the game's raw TANGENT bytes.
 
@@ -1285,48 +978,61 @@ class ObjBufferHelper:
 
     @staticmethod
     def apply_outline_policy(obj, vertices, indices, game_type, dtype, options=None):
-        # Unsupported presets continue using the old global/object settings.
-        # A selected OFF policy bypasses both legacy reconstruction methods.
+        """Apply per-game TANGENT / COLOR recalculation during buffer packing.
+
+        * **GIMI**: rebuilds only when a Submesh policy row is active.
+        * **HIMI**: rebuilds only when a Submesh preset (1.0 / 2.0 / 2.0 TANGENT Only)
+          or legacy row is active.
+        * **SRMI**: built-in default always measures and rebuilds TANGENT on
+          compatible layouts (unless explicitly disabled via ``mode == 'OFF'``).
+        * **ZZMI / all others**: returns ``vertices`` untouched (ZZMI already
+          computes MikkTSpace TANGENT in ``_parse_tangent``).
+        """
         options = options or {}
+        if options.get('mode') == 'OFF':
+            return vertices
+
         from ..utils import tangent_weld
         policy = options.get('policy')
-        if policy and GlobalConfig.logic_name == LogicName.GIMI and tangent_weld.is_exact_policy(policy):
-            # The verified per-Submesh policy of the GIMI node.  It is GIMI
-            # only and never falls through to the legacy reconstruction.
+
+        if GlobalConfig.logic_name == LogicName.GIMI and policy and tangent_weld.is_exact_policy(policy):
             packed = numpy.frombuffer(b''.join(bytes(vertex) for vertex in vertices), dtype=dtype).copy()
             from ..utils.outline_utils import rebuild_outline_exact
             exact_options = dict(options)
             exact_options['reference'] = ObjBufferHelper._has_raw_tangent_reference(obj, game_type)
-            result = rebuild_outline_exact(packed, indices, GlobalConfig.logic_name, exact_options)
-            # Only TANGENT is owned by this policy; COLOR keeps the legacy
-            # global/object behaviour so enabling it still works on these rows.
-            return ObjBufferHelper.average_normal_color(obj, result, game_type, dtype)
-        if policy and GlobalConfig.logic_name in (LogicName.HIMI, LogicName.SRMI):
-            # The per-Submesh policy of the HI3 and HSR nodes.  Both were
-            # measured on their own game, so an unknown policy name falls
-            # through to the legacy path instead of being guessed.
-            from ..utils import himi_tangent, srmi_tangent
-            game_module = himi_tangent if GlobalConfig.logic_name == LogicName.HIMI else srmi_tangent
-            if policy in game_module.POLICIES:
+            return rebuild_outline_exact(packed, indices, GlobalConfig.logic_name, exact_options)
+
+        if GlobalConfig.logic_name == LogicName.HIMI and policy:
+            from ..utils import himi_tangent
+            if policy in himi_tangent.SIMPLE_PRESETS:
+                packed = numpy.frombuffer(b''.join(bytes(vertex) for vertex in vertices), dtype=dtype).copy()
+                from ..utils.outline_utils import rebuild_himi_preset
+                return rebuild_himi_preset(packed, indices, policy, options)
+            if policy in himi_tangent.POLICIES:
                 packed = numpy.frombuffer(b''.join(bytes(vertex) for vertex in vertices), dtype=dtype).copy()
                 from ..utils.outline_utils import rebuild_tangent_game
                 game_options = dict(options)
                 game_options['reference'] = ObjBufferHelper._has_raw_tangent_reference(obj, game_type)
-                result = rebuild_tangent_game(packed, indices, GlobalConfig.logic_name, game_options)
-                # Only TANGENT is owned by this policy; COLOR keeps the legacy
-                # global/object behaviour so enabling it still works on these rows.
-                return ObjBufferHelper.average_normal_color(obj, result, game_type, dtype)
-        if GlobalConfig.logic_name in (LogicName.GIMI, LogicName.SRMI, LogicName.HIMI, LogicName.ZZMI):
-            mode = options.get('mode', 'LEGACY')
-            if mode in ('OFF', 'MODERN'):
-                packed = numpy.frombuffer(b''.join(bytes(vertex) for vertex in vertices), dtype=dtype).copy()
-                if mode == 'OFF':
-                    return packed
-                from ..utils.outline_utils import rebuild_outline
-                return rebuild_outline(packed, indices, GlobalConfig.logic_name, options)
-        # Preserve legacy output, including object flags and tangent.w rules.
-        result = ObjBufferHelper.average_normal_tangent_xxmi(obj, vertices, indices, game_type, dtype)
-        return ObjBufferHelper.average_normal_color(obj, result, game_type, dtype)
+                return rebuild_tangent_game(packed, indices, GlobalConfig.logic_name, game_options)
+
+        if GlobalConfig.logic_name == LogicName.SRMI:
+            from ..utils import srmi_tangent
+            from ..utils.outline_utils import rebuild_tangent_game, validate_game_tangent_layout
+            packed = numpy.frombuffer(b''.join(bytes(vertex) for vertex in vertices), dtype=dtype).copy()
+            game_options = dict(options)
+            if game_options.get('policy') not in srmi_tangent.POLICIES:
+                game_options['policy'] = srmi_tangent.POLICY_AUTO
+            game_options.setdefault('w_mode', srmi_tangent.W_HANDEDNESS)
+            game_options.setdefault('measure', True)
+            game_options['reference'] = ObjBufferHelper._has_raw_tangent_reference(obj, game_type)
+            try:
+                validate_game_tangent_layout(packed.dtype, LogicName.SRMI, game_options)
+            except ValueError:
+                # Layouts without TANGENT/NORMAL/POSITION are passed through untouched.
+                return vertices
+            return rebuild_tangent_game(packed, indices, LogicName.SRMI, game_options)
+
+        return vertices
 
     @staticmethod
     def calc_index_vertex_buffer_universal(element_vertex_ndarray,mesh,obj,d3d11_game_type,dtype,outline_options=None):

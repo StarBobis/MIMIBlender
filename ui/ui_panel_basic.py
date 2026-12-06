@@ -82,16 +82,6 @@ class MIMIPanelBasicInformation(bpy.types.Panel):
             "mirror_workflow_mode",
             text=tr("Mirror Workflow"),
         )
-        
-        if len(context.selected_objects) != 0:
-            obj = context.selected_objects[0]
-
-            # Read the custom properties
-            recalculate_tangent = obj.get("3DMigoto:RecalculateTANGENT", False)
-            layout.label(text=tr("Recalculate TANGENT: ") + str(recalculate_tangent))
-            if GlobalConfig.logic_name == LogicName.HIMI:
-                recalculate_color = obj.get("3DMigoto:RecalculateCOLOR", False)
-                layout.label(text=tr("Recalculate COLOR: ") + str(recalculate_color))
 
         # Manually import an MMT model
         layout.operator(MMTImportRaw.bl_idname, text=tr(MMTImportRaw.bl_label), icon='IMPORT')
