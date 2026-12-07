@@ -254,11 +254,18 @@ def unregister():
         blueprint_node_group.unregister,
         blueprint_node_menu.unregister,
         ui_func_export.unregister,
+        # Reverse position of the interaction collector registration so its
+        # export hooks are removed cleanly during add-on reload and shutdown.
+        interaction_collector.unregister,
         # Reverse position of its register step: right after the export UI,
         # before the other socketless blueprint nodes.
         blueprint_node_outline_tangent.unregister,
         blueprint_node_gimi_tangent.unregister,
         blueprint_node_tangent_policy.unregister,
+        # Unregister the interaction region tools and node class in reverse
+        # order so Blender: Reload Addons never hits duplicate class errors.
+        blueprint_interaction_region_tools.unregister,
+        blueprint_node_interaction.unregister,
         blueprint_node_naraka.unregister,
         blueprint_time_bake.unregister,
         blueprint_node_time_shapekey.unregister,
