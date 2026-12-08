@@ -152,6 +152,7 @@ class OutlinePolicyTests(unittest.TestCase):
                 get_submesh_texture_markup_info_list=lambda part: marks, obj_name_draw_offset={})
             exporter = ExportZZMI.__new__(ExportZZMI)
             exporter.blueprint_model = SimpleNamespace(keyname_mkey_dict={})
+            exporter.cross_ib_host_entries = {}
             ini = M_IniBuilder()
             with patch('MIMIBlender.games.zzmi.MIMIGlobalProperties.zzz_use_slot_fix', return_value=True), patch('MIMIBlender.games.zzmi.MIMIGlobalProperties.forbid_auto_texture_ini', return_value=False):
                 exporter.add_unity_vs_texture_override_ib_sections(ini, drawib)

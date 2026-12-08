@@ -72,6 +72,7 @@ def install_global_config_stub():
         HIMI = "HIMI"
         NarakaM = "NarakaM"
         AILIMIT = "AILIMIT"
+        ZZMI = "ZZMI"
 
     class GlobalConfig:
         # The generated Mod number is only used by the branch key sections.

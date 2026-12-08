@@ -98,6 +98,7 @@ def install_global_config_stub():
         HIMI = "HIMI"
         NarakaM = "NarakaM"
         AILIMIT = "AILIMIT"
+        ZZMI = "ZZMI"
 
     class GlobalConfig:
         # Only the branch key sections read the mod number, and those are not

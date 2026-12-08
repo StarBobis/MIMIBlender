@@ -1,4 +1,4 @@
-# Cross-IB rendering (Naraka / GF2 / PGR)
+# Cross-IB rendering
 
 Status labels used here: **verified** (reproduced from the current source or a
 committed test), **hypothesis** (consistent with the code but not observed),
@@ -52,6 +52,7 @@ resource declarations).
 | GF2 (GPU types) | `vb0`, `vb1`, `vb2` | The blend stream (BLENDWEIGHTS/BLENDINDICES) has its own slot and the game's own skinning reads it. |
 | GF2 (CPU-drawn types) | `vb0` | The whole vertex stream lives in one slot. |
 | PGR | `vb0`, `vb1` | Its compute path has the same position/texcoord backup shape as Naraka, while the exporter remains PGR-branded. |
+| ZZMI (DX11) | Live `vb0` and the vertex slots recorded in the game type, typically `vb1` and `vb2` for GPU types | The Blend override binds Texcoord and Blend before `checktextureoverride = ib` in `DRAW_TYPE` 2/4. The IB override captures those bindings and the live position stream. |
 
 The list is derived from the game type
 (`GF2Exporter.get_cross_ib_backup_slot_list`), not hard-coded, so a type with a
@@ -59,6 +60,13 @@ different slot split works without editing the exporter.
 
 **Verified**: `tools/test_gf2_cross_ib.py` asserts all three slots for a GPU
 type and exactly one for a CPU type.
+
+The Blender export test covers ZZMI CPU and GPU layouts, including source
+index offsets, switch conditions and restoration of local draws when a pair
+is removed. ProjectBunny DX12 handles named references and vertex-slot copies
+through different commands. The DX11 `Resource = ref vbN` assignment has no
+DX12 vertex-slot handler, and `copy recording` snapshots are scoped to one
+command list. Cross-IB support for `ZZMIDX12` requires its own runtime path.
 
 PGR uses the shared blueprint post-processor and its own exporter copy.
 **Verified**: `tools/test_pgr_preset.py` checks the generated PGR host/guest

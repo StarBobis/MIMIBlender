@@ -65,7 +65,7 @@ def add_unity_vs_texture_override_vb_sections(ini_builder: M_IniBuilder, drawib_
     ini_builder.append_section(texture_override_vb_section)
 
 
-def _append_submesh_draws(section, drawib_model, submesh_model, cross_ib):
+def append_submesh_draws(section, drawib_model, submesh_model, cross_ib):
     # The host's texture and shader setup is already in effect here. Draw its
     # own objects first, then switch geometry for any guests of this Submesh.
     draws = submesh_model.drawcall_model_list
@@ -116,7 +116,7 @@ def add_unity_vs_texture_override_ib_sections(ini_builder: M_IniBuilder, drawib_
                 if texture_markup_info.mark_type in ("Slot", "SharedSlot"):
                     texture_override_ib_section.append(texture_markup_info.mark_slot + " = " + texture_markup_info.get_resource_name())
 
-        _append_submesh_draws(texture_override_ib_section, drawib_model, submesh_model, cross_ib)
+        append_submesh_draws(texture_override_ib_section, drawib_model, submesh_model, cross_ib)
 
     ini_builder.append_section(texture_override_ib_section)
 
@@ -318,7 +318,7 @@ def add_unity_cs_texture_override_ib_sections(ini_builder: M_IniBuilder, drawib_
                 if texture_markup_info.mark_type in ("Slot", "SharedSlot"):
                     texture_override_ib_section.append(texture_markup_info.mark_slot + " = " + texture_markup_info.get_resource_name())
 
-        _append_submesh_draws(texture_override_ib_section, drawib_model, submesh_model, cross_ib)
+        append_submesh_draws(texture_override_ib_section, drawib_model, submesh_model, cross_ib)
 
         if not d3d11_game_type.GPU_PreSkinning:
             if len(blueprint_model.keyname_mkey_dict.keys()) != 0:

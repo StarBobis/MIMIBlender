@@ -31,6 +31,7 @@ CROSS_IB_ERROR_PREFIX = "Cross-IB Render: "
 #   and its preset regression already verifies the generated host/guest INI.
 # - Unity VS/CS: both shared exporters route the draw in the host section.
 #   The compute variant captures the position stream after skinning.
+# - ZZMI: the indexed draw captures live slots after the DRAW_TYPE bindings.
 CROSS_IB_SUPPORTED_LOGIC_NAMES = (
     LogicName.Naraka,
     LogicName.GF2,
@@ -39,6 +40,7 @@ CROSS_IB_SUPPORTED_LOGIC_NAMES = (
     LogicName.HIMI,
     LogicName.NarakaM,
     LogicName.AILIMIT,
+    LogicName.ZZMI,
 )
 
 

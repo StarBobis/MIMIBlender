@@ -264,16 +264,14 @@ def test_source_equal_to_target_is_rejected():
 
 
 def test_support_list_decides_the_preset():
-    # GF2 ships the same exporter support, so the shared post-processor has to
-    # accept it; a preset outside the support list must still fail loudly
-    # instead of silently producing a mod without the sections.
-    host_draw = make_draw("Host", HOST_SUBMESH)
-    frame_draw = make_draw("Frame0", GUEST_SUBMESH, TIMELINE_KEY)
-    model = make_model([host_draw, frame_draw], [TIMELINE_KEY])
-
-    run_with_logic(LogicName.GF2, make_tree([make_time_node()]), model)
-    assert frame_draw.cross_render_at_submesh == HOST_SUBMESH
-    print("PASS: a second supported preset is accepted")
+    # Timeline frames and standalone pairs use the same preset registration.
+    for preset in (LogicName.GF2, LogicName.ZZMI):
+        host_draw = make_draw("Host", HOST_SUBMESH)
+        frame_draw = make_draw("Frame0", GUEST_SUBMESH, TIMELINE_KEY)
+        model = make_model([host_draw, frame_draw], [TIMELINE_KEY])
+        run_with_logic(preset, make_tree([make_time_node()]), model)
+        assert frame_draw.cross_render_at_submesh == HOST_SUBMESH
+        print("PASS:", preset, "timeline renders at the host Submesh")
 
     unsupported_draw = make_draw("Frame0", GUEST_SUBMESH, TIMELINE_KEY)
     unsupported_model = make_model([make_draw("Host", HOST_SUBMESH), unsupported_draw], [TIMELINE_KEY])
@@ -298,7 +296,7 @@ def test_pgr_uses_the_shared_cross_ib_path():
     print("PASS: PGR uses the shared cross-IB blueprint path")
 
 
-def test_unity_cross_ib_ini():
+def test_shared_cross_ib_ini():
     # Use the production preset registry, post-processor and INI builders.
     # Only the extracted meshes and their captured layouts are fixtures.
     sys.path.insert(0, str(ROOT / "tools"))
@@ -318,7 +316,8 @@ def test_unity_cross_ib_ini():
     # The standalone node remains editable when the current exporter skips it.
     assert get_tree_post_processor(LogicName.GIMI) is None
     for preset, gpu in ((LogicName.CPUSkinning, False), (LogicName.HIMI, True),
-                        (LogicName.AILIMIT, False), (LogicName.AILIMIT, True), (LogicName.NarakaM, True)):
+                        (LogicName.AILIMIT, False), (LogicName.AILIMIT, True), (LogicName.NarakaM, True),
+                        (LogicName.ZZMI, False), (LogicName.ZZMI, True)):
         host = make_draw("Host", HOST_SUBMESH)
         guest = make_draw("Guest", GUEST_SUBMESH)
         local = make_draw("Local", GUEST_SUBMESH)
@@ -340,7 +339,11 @@ def test_unity_cross_ib_ini():
             # HIMI reads Blend in vb1 during skinning and Texcoord from vb1
             # during drawing. Compute presets feed Position and Blend via CS.
             slots = guest_model.d3d11_game_type.CategoryExtractSlotDict
-            if preset == LogicName.HIMI:
+            if preset == LogicName.ZZMI:
+                # The indexed DRAW_TYPE 2/4 path binds Texcoord and Blend
+                # before checking the IB. The live position stream is in vb0.
+                expected_slots.add("vb2")
+            elif preset == LogicName.HIMI:
                 slots["Blend"] = "vb1"
             else:
                 slots.update(Position="cs-t0", Blend="cs-t1")
@@ -348,6 +351,10 @@ def test_unity_cross_ib_ini():
         ini = render(preset, host_model, guest_model)
         host_ini = fixture.extract_ini_block(ini, "[TextureOverride_abcdef01_" + HOST_SUBMESH + "]")
         guest_ini = fixture.extract_ini_block(ini, "[TextureOverride_12345678_" + GUEST_SUBMESH + "]")
+        if preset == LogicName.ZZMI and gpu:
+            preskin = fixture.extract_ini_block(ini, "[TextureOverride_VB_12345678_Guest_PreSkinning]")
+            assert preskin.index("if DRAW_TYPE == 2 || DRAW_TYPE == 4") < preskin.index("vb2 = Resource12345678Blend")
+            assert preskin.index("vb2 = Resource12345678Blend") < preskin.index("checktextureoverride = ib")
         assert "drawindexed = 3,30,0" in guest_ini
         assert "drawindexed = 3,90,0" not in guest_ini and ini.count("drawindexed = 3,90,0") == 1
         assert host_ini.index("drawindexed = 3,0,0") < host_ini.index("ib = Resource12345678_")
@@ -386,7 +393,7 @@ def main():
     test_source_equal_to_target_is_rejected()
     test_support_list_decides_the_preset()
     test_pgr_uses_the_shared_cross_ib_path()
-    test_unity_cross_ib_ini()
+    test_shared_cross_ib_ini()
     print("ALL NARAKA CROSS-IB BATCH CHECKS PASSED")
     return 0
 

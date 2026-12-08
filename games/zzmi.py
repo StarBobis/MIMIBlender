@@ -15,9 +15,8 @@ games/base/sections.py should they ever be needed.
 from ..common.global_config import GlobalConfig
 from ..common.mimi_global_properties import MIMIGlobalProperties
 from ..common.m_ini_builder import M_IniBuilder, M_IniSection, M_SectionType
-from ..common.m_ini_helper import M_IniHelper
 from ..common.skip_draw import append_match_index_count, append_skip_draw_comment, is_submesh_skipped
-from .base.standard_exporter import StandardExporter
+from .base.cross_ib import CrossIBExporter
 from .base import sections
 
 
@@ -29,7 +28,7 @@ class ZZMITextureMarkName:
     StockingMap = "StockingMap"
 
 
-class ExportZZMI(StandardExporter):
+class ExportZZMI(CrossIBExporter):
     """ZZMI exporter: shared pipeline, ZZZ-specific VB/IB overrides."""
 
     SLOT_FIX_RESOURCE_NAME_DICT = {
@@ -55,7 +54,16 @@ class ExportZZMI(StandardExporter):
         self.add_unity_vs_texture_override_vb_sections(ini_builder=ini_builder, drawib_model=drawib_model)
         self.add_unity_vs_texture_override_ib_sections(ini_builder=ini_builder, drawib_model=drawib_model)
         sections.add_unity_vs_resource_vb_sections(ini_builder=ini_builder, drawib_model=drawib_model)
+        self.add_cross_ib_resource_sections(ini_builder=ini_builder, drawib_model=drawib_model)
         sections.add_resource_texture_sections(ini_builder=ini_builder, drawib_model=drawib_model)
+
+    @staticmethod
+    def get_cross_ib_backup_slot_list(drawib_model) -> list[str]:
+        # Capture the live position stream even though its TextureOverride
+        # does not bind it during indexed draws. Texcoord and Blend can both
+        # be bound by the Blend override regardless of the draw category map.
+        slots = drawib_model.d3d11_game_type.CategoryExtractSlotDict.values()
+        return sorted({"vb0"} | {slot for slot in slots if slot.startswith("vb")})
 
     def add_unity_vs_texture_override_vb_sections(self, ini_builder: M_IniBuilder, drawib_model):
         # VB overrides with the ZZZ DRAW_TYPE branching: the Blend category
@@ -189,10 +197,6 @@ class ExportZZMI(StandardExporter):
             if texture_markup_info_list:
                 texture_override_ib_section.append("run = CommandListSkinTexture")
 
-            for drawindexed_str in M_IniHelper.get_drawindexed_str_list(
-                submesh_model.drawcall_model_list,
-                obj_name_draw_offset_dict=drawib_model.obj_name_draw_offset,
-            ):
-                texture_override_ib_section.append(drawindexed_str)
+            sections.append_submesh_draws(texture_override_ib_section, drawib_model, submesh_model, self)
 
         ini_builder.append_section(texture_override_ib_section)
