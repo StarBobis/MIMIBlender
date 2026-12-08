@@ -1167,7 +1167,7 @@ TRANSLATIONS_ZH_TW = {
     "Target Object": "目標物件",
     "Add Pair": "新增一對",
     "Remove Pair": "移除一對",
-    "This preset skips cross-IB pairs during export": "目前預設匯出時會略過跨IB配對",
+    "Cross-IB Render: The {preset} exporter could not route these draw calls": "{preset} 匯出器無法輸出這些跨 IB 配對",
     "Each row: source object's draws are rendered in the target object's draw call": "每一列：來源物件的繪製會在目標物件的 DrawCall 中算繪",
 
     # ---- Addon updater: sidebar panel and operator labels ----

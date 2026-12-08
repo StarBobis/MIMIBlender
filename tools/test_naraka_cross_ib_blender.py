@@ -7,9 +7,8 @@ The batch feature has two layers:
 2. the shared post-processor turns that key into one host Submesh and rejects
    ambiguous or contradictory configurations (covered here).
 
-The post-processor lives with the Naraka preset but serves every preset in
-common/cross_ib_support.py, so the last check also proves that the support
-list, not a hard-coded game name, decides which presets may use it.
+The same post-processor serves every preset. INI tests drive the real
+exporter classes with synthetic DrawIB layouts.
 
 Run with:
     blender -b --factory-startup --python-exit-code 1 --python this_file
@@ -27,7 +26,7 @@ sys.modules[PACKAGE_NAME] = package
 
 from naraka_cross_ib_test_addon.common.global_config import GlobalConfig, LogicName
 from naraka_cross_ib_test_addon.common.m_ini_builder import M_IniBuilder
-from naraka_cross_ib_test_addon.games import get_exporter_class, get_tree_post_processor
+from naraka_cross_ib_test_addon.games import get_exporter_class
 from naraka_cross_ib_test_addon.model.draw_call_model import DrawCallModel
 from naraka_cross_ib_test_addon.blueprint.blueprint_node_group import GROUP_NODE_IDNAME
 from naraka_cross_ib_test_addon.blueprint.blueprint_node_time_switch import (
@@ -263,29 +262,19 @@ def test_source_equal_to_target_is_rejected():
     print("PASS: a self-referencing manual pair is rejected")
 
 
-def test_support_list_decides_the_preset():
-    # Timeline frames and standalone pairs use the same preset registration.
-    for preset in (LogicName.GF2, LogicName.ZZMI):
+def test_presets_resolve_timeline_pairs():
+    # Even presets without an INI writer for the feature resolve their pairs.
+    for preset in (LogicName.GF2, LogicName.ZZMI, LogicName.GIMI, LogicName.ZZMIDX12):
         host_draw = make_draw("Host", HOST_SUBMESH)
         frame_draw = make_draw("Frame0", GUEST_SUBMESH, TIMELINE_KEY)
         model = make_model([host_draw, frame_draw], [TIMELINE_KEY])
         run_with_logic(preset, make_tree([make_time_node()]), model)
         assert frame_draw.cross_render_at_submesh == HOST_SUBMESH
-        print("PASS:", preset, "timeline renders at the host Submesh")
-
-    unsupported_draw = make_draw("Frame0", GUEST_SUBMESH, TIMELINE_KEY)
-    unsupported_model = make_model([make_draw("Host", HOST_SUBMESH), unsupported_draw], [TIMELINE_KEY])
-    rejects(
-        lambda: run_with_logic(LogicName.GIMI, make_tree([make_time_node()]), unsupported_model),
-        "no cross-IB export",
-    )
-    print("PASS: a preset without exporter support is rejected")
+        print("PASS:", preset, "timeline resolves the host Submesh")
 
 
 def test_pgr_uses_the_shared_cross_ib_path():
     # PGR has its own exporter copy, but the blueprint-side scan is shared.
-    # Leaving PGR out of the support list hides the node even though the
-    # exporter already writes the guest backup and host draw blocks.
     host_draw = make_draw("Host", HOST_SUBMESH)
     frame_draw = make_draw("Frame0", GUEST_SUBMESH, TIMELINE_KEY)
     model = make_model([host_draw, frame_draw], [TIMELINE_KEY])
@@ -313,8 +302,6 @@ def test_shared_cross_ib_ini():
                 exporter.add_drawib_sections(builder, drawib)
             return "\n".join(line for section in builder.ini_section_list for line in section.SectionLineList)
 
-    # The standalone node remains editable when the current exporter skips it.
-    assert get_tree_post_processor(LogicName.GIMI) is None
     for preset, gpu in ((LogicName.CPUSkinning, False), (LogicName.HIMI, True),
                         (LogicName.AILIMIT, False), (LogicName.AILIMIT, True), (LogicName.NarakaM, True),
                         (LogicName.ZZMI, False), (LogicName.ZZMI, True)):
@@ -325,7 +312,6 @@ def test_shared_cross_ib_ini():
             draw.index_count = 3
         guest.work_key_list = [types.SimpleNamespace(key_name="$switch", tmp_value=1)]
         model = make_model([host, guest, local], [])
-        assert get_tree_post_processor(preset) is apply_cross_ib_render_nodes
         run_with_logic(preset, make_tree([make_cross_node([("Guest", "Host")])]), model)
 
         guest_part = fixture.build_submesh(GUEST_SUBMESH, 3, [guest, local])
@@ -391,7 +377,7 @@ def main():
     test_muted_timeline_is_ignored()
     test_host_with_multiple_submeshes_is_rejected()
     test_source_equal_to_target_is_rejected()
-    test_support_list_decides_the_preset()
+    test_presets_resolve_timeline_pairs()
     test_pgr_uses_the_shared_cross_ib_path()
     test_shared_cross_ib_ini()
     print("ALL NARAKA CROSS-IB BATCH CHECKS PASSED")

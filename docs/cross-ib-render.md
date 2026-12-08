@@ -75,6 +75,11 @@ the shared node path.
 
 ## Constraints the exporter enforces
 
+- The standalone pair node and the DrawIndexed timeline controls are available
+  under every preset. The blueprint resolves pairs for the selected output;
+  Generate Mod checks the selected writer's `cross_ib_host_entries` and reports
+  an error before writing the mod if requested draws have no export plan.
+  Empty pairs, muted nodes and disabled timelines do not request routing.
 - The host object must be part of the export and must map to exactly one
   Submesh (`collect_cross_ib_host_entries`, `_resolve_host_submesh_name`).
 - A Submesh that takes part in a pair cannot be Skip Draw: its section would

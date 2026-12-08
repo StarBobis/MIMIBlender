@@ -179,7 +179,7 @@ class GenerationGuardTests(unittest.TestCase):
             namespace.setdefault(value.id, Mock(name=value.id))
         exec(compile(ast.Module(body=[mapping, lookup], type_ignores=[]), str(registry_path), "exec"), namespace)
         self.namespace["get_exporter_class"] = namespace["get_exporter_class"]
-        model = object()
+        model = SimpleNamespace(ordered_draw_obj_data_model_list=[])
         # These four mappings must stay registered after removing the UI gate.
         # The real dispatch function must instantiate and run each exporter.
         expected = {"GIMI": "GimiExporter", "SRMI": "ExportSRMI",
@@ -198,6 +198,33 @@ class GenerationGuardTests(unittest.TestCase):
         self.config.logic_name = "UNKNOWN"
         with self.assertRaisesRegex(ValueError, "does not yet support generating Mods"):
             self.namespace["_export_blueprint_model"](model)
+
+    def test_cross_ib_uses_the_selected_exporters_plan(self):
+        # The same preset can export normally, reject a pair it cannot route,
+        # and accept a route when its exporter constructs the actual plan.
+        self.config.logic_name = "ZZMIDX12"
+        source = SimpleNamespace(cross_render_at_submesh="Host")
+        model = SimpleNamespace(ordered_draw_obj_data_model_list=[source])
+        write_mod = Mock()
+        exporter = SimpleNamespace(export=write_mod)
+        construct = Mock(return_value=exporter)
+        self.namespace["get_exporter_class"] = Mock(return_value=construct)
+        export = self.namespace["_export_blueprint_model"]
+
+        with self.assertRaisesRegex(ValueError, "ZZMIDX12 exporter could not route"):
+            export(model)
+        construct.assert_called_once_with(blueprint_model=model)
+        write_mod.assert_not_called()
+
+        source.cross_render_at_submesh = ""
+        export(model)
+        write_mod.assert_called_once_with()
+
+        write_mod.reset_mock()
+        source.cross_render_at_submesh = "Host"
+        exporter.cross_ib_host_entries = {"Host": [{"draw_call_list": [source]}]}
+        export(model)
+        write_mod.assert_called_once_with()
 
 
 # Plain unittest execution needs neither Blender nor private game workspace data.

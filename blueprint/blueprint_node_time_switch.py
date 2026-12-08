@@ -25,8 +25,6 @@ playback on/off: off selects frame zero, and re-enabling starts a fresh loop.
 '''
 import bpy
 
-from ..common.global_config import GlobalConfig
-from ..common.cross_ib_support import supports_cross_ib
 from ..i18n.i18n import I18nOperator, tr, translatable
 from .blueprint_node_base import MIMINodeBase
 
@@ -241,27 +239,23 @@ class MIMINode_TimeSwitch(MIMINodeBase):
         tree = self.id_data if getattr(self, "id_data", None) else None
         op_bake.tree_name = tree.name if tree else ""
 
-        # Only the presets that can export cross-IB sections show this panel:
-        # one host object for the whole timeline replaces the old workflow of
-        # adding one pair per frame object, which became unmaintainable for
-        # baked animations with dozens of frames.
-        if supports_cross_ib(GlobalConfig.logic_name):
-            layout.separator()
-            box = layout.box()
-            box.label(text=tr("Cross-IB Render"), icon='LINKED')
-            box.prop(self, "cross_ib_enabled", text=tr("Enable Cross-IB"))
-            host_column = box.column()
-            host_column.enabled = self.cross_ib_enabled
-            host_column.prop(self, "cross_ib_host_object", text=tr("Host Object"))
-            if not self.cross_ib_enabled:
-                box.label(text=tr("Render every frame at one host object's draw call"), icon='INFO')
-            elif self.cross_ib_host_object is None:
-                box.label(text=tr("Choose the host object whose material the frames should use"), icon='ERROR')
-            elif getattr(self.cross_ib_host_object, "type", "") != 'MESH':
-                box.label(text=tr("The host object must be a mesh object"), icon='ERROR')
-            else:
-                connected_count = len([socket for socket in self.inputs if socket.is_linked])
-                box.label(text=tr("{count} connected frame(s) follow this host").format(count=connected_count), icon='INFO')
+        # One host object replaces a separate pair for each frame object.
+        layout.separator()
+        box = layout.box()
+        box.label(text=tr("Cross-IB Render"), icon='LINKED')
+        box.prop(self, "cross_ib_enabled", text=tr("Enable Cross-IB"))
+        host_column = box.column()
+        host_column.enabled = self.cross_ib_enabled
+        host_column.prop(self, "cross_ib_host_object", text=tr("Host Object"))
+        if not self.cross_ib_enabled:
+            box.label(text=tr("Render every frame at one host object's draw call"), icon='INFO')
+        elif self.cross_ib_host_object is None:
+            box.label(text=tr("Choose the host object whose material the frames should use"), icon='ERROR')
+        elif getattr(self.cross_ib_host_object, "type", "") != 'MESH':
+            box.label(text=tr("The host object must be a mesh object"), icon='ERROR')
+        else:
+            connected_count = len([socket for socket in self.inputs if socket.is_linked])
+            box.label(text=tr("{count} connected frame(s) follow this host").format(count=connected_count), icon='INFO')
 
 
 classes = (

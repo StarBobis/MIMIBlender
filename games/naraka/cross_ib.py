@@ -1,9 +1,8 @@
 """
-Cross-IB blueprint tree post-processor shared by the supporting presets.
+Cross-IB blueprint tree post-processor shared by all presets.
 
-BluePrintModel calls this module after the whole blueprint tree has been
-parsed into DrawCallModels (see games.get_tree_post_processor).  It scans
-the tree (and nested group trees) for two configuration sources:
+BluePrintModel calls this module after parsing the selected output into
+DrawCallModels. It scans the tree and nested groups for two sources:
 
 - NarakaCrossIBRender nodes: explicit source -> target object pairs.
 - DrawIndex timeline nodes with Cross-IB enabled: every frame of that one
@@ -16,7 +15,7 @@ parsing, so they never need to be connected anywhere.
 """
 
 from ...common.global_config import GlobalConfig
-from ...common.cross_ib_support import CROSS_IB_ERROR_PREFIX, supports_cross_ib
+from ...common.cross_ib_support import CROSS_IB_ERROR_PREFIX
 from ...blueprint.blueprint_node_group import GROUP_NODE_IDNAME
 from ...blueprint.blueprint_node_time_switch import MIMINode_TimeSwitch, time_switch_owner_key
 from ...utils.log_utils import LOG
@@ -33,12 +32,6 @@ def apply_cross_ib_render_nodes(tree, blueprint_model):
     cross_node_list, time_node_list = _collect_config_nodes(tree)
     if not cross_node_list and not time_node_list:
         return
-
-    if not supports_cross_ib(GlobalConfig.logic_name):
-        raise ValueError(
-            CROSS_IB_ERROR_PREFIX
-            + "this preset has no cross-IB export; turn the cross-IB settings off"
-        )
 
     # Resolve every request into one desired host per DrawCall first.  This
     # makes the application atomic: a later conflicting request cannot leave

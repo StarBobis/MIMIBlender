@@ -14,7 +14,6 @@ Run with:
     python tools/test_gf2_cross_ib.py
 """
 
-import ast
 import os
 import sys
 import tempfile
@@ -44,24 +43,6 @@ def load_file_module(module_name: str, file_path: str):
     sys.modules[module_name] = module
     spec.loader.exec_module(module)
     return module
-
-
-def exec_logic_name_class():
-    """Execute the real LogicName class body from common/global_config.py.
-
-    The module itself imports bpy, so only the class definition is taken from
-    the module body and executed on its own.  The support list is built from
-    these exact values, so a typo in a preset name breaks here.
-    """
-    with open(os.path.join(ROOT, "common", "global_config.py"), "r", encoding="utf-8") as source_file:
-        tree = ast.parse(source_file.read())
-    logic_name_class = next(
-        node for node in tree.body
-        if isinstance(node, ast.ClassDef) and node.name == "LogicName"
-    )
-    namespace = {}
-    exec(compile(ast.Module(body=[logic_name_class], type_ignores=[]), "global_config.py", "exec"), namespace)
-    return namespace["LogicName"]
 
 
 def build_gf2_game_type(gpu_preskinning: bool):
@@ -164,11 +145,7 @@ def main():
         else:
             print("OK:   " + message)
 
-    # ------------------------------------------------------------------
-    # 1. The support list decides which presets may export cross-IB
-    # ------------------------------------------------------------------
     global TEST_PKG
-    logic_name_class = exec_logic_name_class()
     support = load_file_module(SUPPORT_MODULE_NAME, SUPPORT_PATH)
     # The stub harness registers its own package tree, so adopt its name
     # instead of guessing it.
@@ -184,27 +161,15 @@ def main():
     support.install_global_config_stub(mod_folder_path)
     support.install_sections_module_stubs()
 
-    # The support module resolves LogicName from the stubbed global config.
-    config_stub = sys.modules[TEST_PKG + ".common.global_config"]
-    config_stub.LogicName = logic_name_class
-
     cross_ib_support = support.load_module_by_path(
         TEST_PKG + ".common.cross_ib_support",
         os.path.join(ROOT, "common", "cross_ib_support.py"),
     )
-    check(cross_ib_support.supports_cross_ib(logic_name_class.GF2),
-          "GF2 is listed as a cross-IB preset")
-    check(cross_ib_support.supports_cross_ib(logic_name_class.Naraka),
-          "Naraka stays a cross-IB preset")
-    check(cross_ib_support.supports_cross_ib(logic_name_class.PGR),
-          "PGR is offered because its exporter owns the cross-IB sections")
-    check(not cross_ib_support.supports_cross_ib(logic_name_class.GIMI),
-          "GIMI has no cross-IB export backend")
     check(cross_ib_support.CROSS_IB_ERROR_PREFIX == "Cross-IB Render: ",
           "every preset reports with the same diagnostic prefix")
 
     # ------------------------------------------------------------------
-    # 2. The exporter runs end to end
+    # The exporter runs end to end
     # ------------------------------------------------------------------
     m_ini_builder = support.load_module_by_path(
         TEST_PKG + ".common.m_ini_builder",

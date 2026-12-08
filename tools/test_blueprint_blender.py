@@ -1046,10 +1046,9 @@ class BlueprintTests(unittest.TestCase):
             self.tree.name + "::" + node.name,
         )
 
-        # The Naraka panel must draw in both the "no host yet" and normal
-        # states; a drawing error would make the node unusable, not just ugly.
+        # The panel also works on a preset without a cross-IB INI writer.
         original_logic_name = GlobalConfig.logic_name
-        GlobalConfig.logic_name = LogicName.Naraka
+        GlobalConfig.logic_name = LogicName.ZZMIDX12
         try:
             node.cross_ib_host_object = None
             missing_host_layout = _FakeLayout()

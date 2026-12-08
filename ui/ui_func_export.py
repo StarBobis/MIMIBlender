@@ -23,10 +23,18 @@ from ..i18n.i18n import I18nOperator, tr
 
 def _export_blueprint_model(blueprint_model):
     """Dispatch one parsed output layer to the selected game exporter."""
-    exporter_class = get_exporter_class(GlobalConfig.logic_name)
+    preset = GlobalConfig.logic_name
+    exporter_class = get_exporter_class(preset)
     if exporter_class is None:
         raise ValueError(tr("The current game preset does not yet support generating Mods"))
-    exporter_class(blueprint_model=blueprint_model).export()
+    exporter = exporter_class(blueprint_model=blueprint_model)
+    # A writer that can route these draws builds its host entries while
+    # preparing the output. Empty or disabled nodes produce no assigned draws.
+    if not getattr(exporter, "cross_ib_host_entries", None) and any(
+        draw.cross_render_at_submesh for draw in blueprint_model.ordered_draw_obj_data_model_list
+    ):
+        raise ValueError(tr("Cross-IB Render: The {preset} exporter could not route these draw calls").format(preset=preset))
+    exporter.export()
 
 
 _OUTPUT_NODE_IDS = {"MIMINode_Result_Output", "MIMINode_Face_Mod_Export"}

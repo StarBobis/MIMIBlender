@@ -25,8 +25,6 @@ e.g. Resource_LOD0_fd1dede6_0_BK_VB0, so any number of pairs never collide.
 import bpy
 from bpy.types import PropertyGroup, UIList
 
-from ...common.global_config import GlobalConfig
-from ...common.cross_ib_support import supports_cross_ib
 from ...i18n.i18n import I18nOperator, tr, translatable
 from ...blueprint.blueprint_node_base import MIMINodeBase
 
@@ -130,9 +128,6 @@ class MIMINode_NarakaCrossIBRender(MIMINodeBase):
         self.color = (0.54, 0.34, 0.54)
 
     def draw_buttons(self, context, layout):
-        if not supports_cross_ib(GlobalConfig.logic_name):
-            layout.label(text=tr("This preset skips cross-IB pairs during export"), icon='INFO')
-
         layout.label(text=tr("Each row: source object's draws are rendered in the target object's draw call"), icon='INFO')
 
         # Pair list with add/remove buttons next to it.

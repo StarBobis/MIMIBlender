@@ -103,7 +103,7 @@ class BluePrintModel:
         self.time_pos_frame_models: list[DrawCallModel] = []
 
         # Every DrawIndex timeline that the traversal actually reached (that
-        # is, one connected to the selected output).  The Naraka cross-IB
+        # is, one connected to the selected output).  The cross-IB
         # post-processor reads this set so an unused timeline node is ignored,
         # while a connected timeline whose frames all failed to export still
         # raises a useful error instead of silently doing nothing.
@@ -176,13 +176,10 @@ class BluePrintModel:
         if support_error:
             raise ValueError(support_error)
 
-        # Game-specific tree post-processors (e.g. Naraka cross-IB pairs) run
-        # after the whole tree has been parsed into DrawCallModels.  The
-        # registry keeps this shared model free of per-game logic.
-        from ..games import get_tree_post_processor
-        tree_post_processor = get_tree_post_processor(GlobalConfig.logic_name)
-        if tree_post_processor is not None:
-            tree_post_processor(tree, self)
+        # Resolve cross-IB pairs against the draws of the selected output.
+        # The selected exporter consumes the resolved draws during generation.
+        from ..games.naraka.cross_ib import apply_cross_ib_render_nodes
+        apply_cross_ib_render_nodes(tree, self)
 
     @classmethod
     def _normalize_switch_key_alias(cls, switch_node: bpy.types.Node) -> str:
