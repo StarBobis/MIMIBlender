@@ -973,6 +973,60 @@ class ApplySkeletonSidecarOperator(I18nOperator):
 
 
 @translatable
+class VerifySkinReplayOperator(I18nOperator):
+    """Compare actual native Mod buffers in the pose stored by MMT."""
+
+    bl_idname = "mimi.verify_skin_replay"
+    bl_label = "Verify Skinning in Captured Pose"
+    bl_description = "Replay captured game matrices on two exported Mods and compare deformation"
+
+    component: StringProperty(name=tr("Captured SubMesh JSON"), subtype='FILE_PATH')
+    baseline: StringProperty(name=tr("Baseline Mod Folder"), subtype='DIR_PATH')
+    candidate: StringProperty(name=tr("Candidate Mod Folder"), subtype='DIR_PATH')
+    show_preview: BoolProperty(name=tr("Show Captured Pose Comparison"), default=True)
+
+    @classmethod
+    def poll(cls, context):
+        return context.mode == 'OBJECT'
+
+    def invoke(self, context, event):
+        # An imported reference already knows its source. A user repairing a
+        # copied mesh can also browse to its extracted component explicitly.
+        obj = context.active_object
+        if not self.component and obj:
+            self.component = obj.get("mimi_skin_replay_source", "")
+        return context.window_manager.invoke_props_dialog(self, width=480)
+
+    def execute(self, context):
+        from ..common.skin_replay import inspect_skin_replay
+
+        try:
+            if not self.component or not self.baseline or not self.candidate:
+                raise ValueError(tr("Select the captured SubMesh and both Mod folders."))
+            report = inspect_skin_replay(bpy.path.abspath(self.component), bpy.path.abspath(self.candidate),
+                                         bpy.path.abspath(self.baseline), context.scene if self.show_preview else None)
+            if report.get("objects"):
+                from ..common.skin_replay import present_replay_meshes
+                present_replay_meshes(report["objects"])
+        except (OSError, KeyError, ValueError, RuntimeError) as error:
+            self.report({'ERROR'}, str(error))
+            return {'CANCELLED'}
+
+        # Show the observed pose and both metrics. A successful export and a
+        # passing skin replay are kept distinct in the artist's report.
+        passed = report["status"] == "passed"
+        title = tr("Skin Replay Passed") if passed else tr("Skin Replay Regressed")
+        def draw_result(menu, _context):
+            for pose in report["poses"]:
+                old, new = pose["before"], pose["after"]
+                menu.layout.label(text=f'{pose["inputCall"]} → {pose["outputCall"]}')
+                menu.layout.label(text=f'{tr("Strain P99")}  {old["strainP99"]:.4f} → {new["strainP99"]:.4f}')
+                menu.layout.label(text=f'{tr("Worst Edge Stretch")}  {old["worstStretch"]:.5f} → {new["worstStretch"]:.5f}')
+        context.window_manager.popup_menu(draw_result, title=title, icon='CHECKMARK' if passed else 'ERROR')
+        return {'FINISHED'}
+
+
+@translatable
 class MIMIPanelModelProcess(bpy.types.Panel):
     '''
     Having a copy here matters because beginners have no idea the right-click menu can trigger these features; unless it is handed to them on a plate, beginners will not discover them.
@@ -1019,6 +1073,7 @@ class MIMIPanelModelProcess(bpy.types.Panel):
         layout.operator(GenerateZZMITexcoord1Operator.bl_idname, text=tr(GenerateZZMITexcoord1Operator.bl_label))
         layout.operator(RenameAmatureFromGame.bl_idname, text=tr(RenameAmatureFromGame.bl_label))
         layout.operator(ApplySkeletonSidecarOperator.bl_idname, text=tr(ApplySkeletonSidecarOperator.bl_label))
+        layout.operator(VerifySkinReplayOperator.bl_idname, text=tr(VerifySkinReplayOperator.bl_label))
         layout.separator()
         
         layout.operator(ModelSplitByLoosePart.bl_idname, text=tr(ModelSplitByLoosePart.bl_label))
@@ -1112,6 +1167,7 @@ def register():
     bpy.utils.register_class(ModelVertexGroupRenameByLocation)
     bpy.utils.register_class(ExtractSubmeshOperator)
     bpy.utils.register_class(MirrorMeshOperator)
+    bpy.utils.register_class(VerifySkinReplayOperator)
     bpy.utils.register_class(MIMIPanelModelProcess)
 
     bpy.types.VIEW3D_MT_object_context_menu.append(menu_func_migoto_right_click)
@@ -1134,6 +1190,7 @@ def unregister():
     bpy.types.VIEW3D_MT_object_context_menu.remove(menu_func_migoto_right_click)
 
     bpy.utils.unregister_class(MIMIPanelModelProcess)
+    bpy.utils.unregister_class(VerifySkinReplayOperator)
     bpy.utils.unregister_class(MirrorMeshOperator)
     bpy.utils.unregister_class(ExtractSubmeshOperator)
     bpy.utils.unregister_class(ModelVertexGroupRenameByLocation)

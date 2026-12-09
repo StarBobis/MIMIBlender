@@ -188,6 +188,11 @@ add_action("mod.export", "Generate a native Mod into a new directory and indepen
 add_action("mod.audit", "Read-only offline INI/resource-file closure and artifact hash audit; does not run a game.", {
     "output_directory": string_schema("Absolute generated Mod directory"),
 }, ("output_directory",))
+add_action("skin.replay", "Read-only comparison against the actual captured ZZMI pose stored in a SubMesh extract.", {
+    "component": string_schema("Absolute extracted SubMesh JSON containing SkinReplay"),
+    "candidate": string_schema("Absolute candidate Mod directory with native buffers"),
+    "baseline": string_schema("Absolute baseline Mod directory with native buffers"),
+}, ("component", "candidate", "baseline"))
 
 # Incremental model edits keep the same object identity for user/AI handoff.
 # Every mutation requires a fresh revision and returns an independent checkpoint.

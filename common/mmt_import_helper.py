@@ -16,6 +16,7 @@ class MMTImportHelper:
 	@staticmethod
 	def create_mesh_from_json(json_file_path:str, import_collection:bpy.types.Collection | None = None, submesh_name_prefix:str = "", match_component_map:dict | None = None):
 		submesh_json = SubmeshJson(json_file_path)
+		replay_source = submesh_json.JsonFilePath if submesh_json.JsonDict.get("SkinReplay") else None
 
 		elements, vb_data, vb_vertex_count, shapekey_buffers = MMTImportHelper.parse_category_buffers(submesh_json)
 		ib_data_list, ib_entry_array_indices, ib_data, ib_count, ib_polygon_count = MMTImportHelper.parse_index_buffers(submesh_json)
@@ -187,6 +188,8 @@ class MMTImportHelper:
 				segment_obj["3DMigoto:DrawCallIBIndex"] = segment_info["ib_index"]
 				segment_obj["3DMigoto:DrawCallIndexOffset"] = segment_info["index_offset"]
 				segment_obj["3DMigoto:DrawCallIndexCount"] = segment_info["index_count"]
+				if replay_source:
+					segment_obj["mimi_skin_replay_source"] = replay_source
 
 				# NanoCat (MMT) linkage: when the SubMeshJson records a preview texture
 				# on this segment's IndexBufferList entry, apply it right away so the
@@ -238,6 +241,8 @@ class MMTImportHelper:
 		nanocat_texture_path = MMTImportHelper.resolve_nanocat_part_texture_path_for_whole_import(submesh_json)
 		if nanocat_texture_path:
 			MMTImportHelper.apply_nanocat_part_texture(imported_obj, nanocat_texture_path)
+		if replay_source:
+			imported_obj["mimi_skin_replay_source"] = replay_source
 		return imported_obj
 
 	@staticmethod

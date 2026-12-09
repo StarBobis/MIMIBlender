@@ -79,6 +79,9 @@ def dispatch(request):
             elif name in {"mod.export", "mod.audit"}:
                 from .exports import HANDLERS
                 handler = HANDLERS[name]
+            elif name == "skin.replay":  # Compare exported buffers without mutating the scene.
+                from ..common.skin_replay import inspect_skin_replay
+                handler = lambda args: inspect_skin_replay(args["component"], args["candidate"], args["baseline"])
             elif name in {"workspace.inspect", "workspace.import"}:  # Explicit source discovery/import handlers.
                 from .workspaces import HANDLERS
                 handler = HANDLERS[name]
