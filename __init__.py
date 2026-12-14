@@ -1,4 +1,4 @@
-﻿'''
+'''
 MIMIBlender - Blender add-on for MIMITools (3Dmigoto modding).
 '''
 

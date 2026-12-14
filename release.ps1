@@ -251,9 +251,10 @@ if ($Version -and $Version -ne $currentVersion) {
     # Replace only the version tuple, keeping the surrounding bl_info formatting.
     $tuple = $Version -replace '\.', ', '                     # 1.0.13 -> 1, 0, 13
     $newContent = $versionRx.Replace($initContent, ('"version": ({0})' -f $tuple), 1)
-    # -NoNewline: -Raw content already carries its trailing newline; keep the
-    # file byte-identical except for the version digits.
-    Set-Content -LiteralPath $InitPyPath -Value $newContent -Encoding utf8 -NoNewline
+    # Write UTF-8 without BOM so both Windows PowerShell 5.1 and PowerShell 7
+    # keep __init__.py byte-clean without injecting an accidental BOM.
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    [System.IO.File]::WriteAllText((Join-Path $repoRoot $InitPyPath), $newContent, $utf8NoBom)
     $check = [regex]::Match((Get-Content -LiteralPath $InitPyPath -Raw), '"version"\s*:\s*\(([^)]+)\)').Groups[1].Value
     if ($check -ne $tuple) { Fail "version write-back verification failed (got ($check))" }
     Write-Ok "$InitPyPath now has version ($tuple)"
@@ -389,9 +390,11 @@ $payloadObject = [ordered]@{
     # it must be the string "true"/"false" (verified against the live API).
     make_latest      = if ($Draft) { 'false' } else { 'true' }
 }
-# Pass the body via a UTF-8 file: inline JSON strings hit encoding pitfalls.
+# Pass the body via a BOM-free UTF-8 file: Windows PowerShell 5.1's
+# Set-Content -Encoding utf8 writes a BOM that GitHub's JSON parser rejects.
 $payloadPath = Join-Path $TmpDir 'release-payload.json'
-$payloadObject | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $payloadPath -Encoding utf8
+$payloadJson = $payloadObject | ConvertTo-Json -Depth 5
+[System.IO.File]::WriteAllText($payloadPath, $payloadJson, (New-Object System.Text.UTF8Encoding($false)))
 
 function Send-ReleaseRequest {
     param([string]$Uri, [string]$Method)
