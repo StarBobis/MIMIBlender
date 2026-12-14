@@ -17,6 +17,7 @@ TESTS = (
     'test_blueprint_clipboard_blender.py',
     'test_dynamic_mod_titles.py',
     'test_dynamic_animation_blender.py',
+    'test_dynamic_mod_automation_blender.py',
     'test_naraka_cross_ib_blender.py',
     'test_gf2_cross_ib.py',
     'test_time_switch_ini.py',

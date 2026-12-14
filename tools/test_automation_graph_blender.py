@@ -168,6 +168,24 @@ class GraphTests(unittest.TestCase):
         spec["nodes"][-1]["properties"] = {"playback_mode": "TRIGGER", "fps": 30.0}
         result = self.call("blueprint.build", spec)
         self.assertEqual(bpy.data.node_groups[result["tree"]].nodes["Timeline"].fps, 30.0)
+        # Verify dynamic mod segment lengths and one-shot hold frame configuration.
+        seg_spec = self.spec(self.name + " segments")
+        seg_spec["nodes"].append({
+            "name": "Timeline",
+            "type": "MIMINode_TimeSwitch",
+            "inputs": ["Frame 0", "Frame 1", "Frame 2"],
+            "properties": {
+                "playback_mode": "TRIGGER",
+                "toggle_key": "F6",
+                "trigger_end_mode": "HOLD_FRAME",
+                "trigger_hold_frame": 1,
+                "frame_segments": [{"label": "Slow", "start_frame": 0, "end_frame": 1, "frame_length": 2.5}],
+            },
+        })
+        seg_result = self.call("blueprint.build", seg_spec)
+        timeline_node = next(n for n in seg_result["graph"]["nodes"] if n["name"] == "Timeline")
+        self.assertEqual(timeline_node["timeline"]["resolved_hold_frame"], 1)
+        self.assertAlmostEqual(timeline_node["timeline"]["total_base_frames"], 6.0, places=5)
 
     def test_draft_and_missing_reference_diagnostics(self):
         # Draft mode is explicit; validation still reports missing references.

@@ -131,6 +131,21 @@ def graph_errors(tree, ancestors=(), budget=None):
                 child_errors, child_warnings = graph_errors(child, ancestors + (tree.as_pointer(),), budget)
                 errors.extend(child_errors)
                 warnings.extend(child_warnings)
+        elif node.bl_idname in {"MIMINode_TimeSwitch", "MIMINode_TimePosSwitch", "MIMINode_TimeShapeKey"}:
+            # Validate timeline segments and one-shot hold frames early so AI
+            # builds get deterministic structured errors before export runs.
+            from ..blueprint.blueprint_time_ui import get_node_timeline_summary
+            summary = get_node_timeline_summary(node)
+            is_linked = any(socket.is_linked for socket in list(node.inputs) + list(node.outputs))
+            for item in summary["errors"]:
+                record = dict(item, tree=tree.name, node=node.name)
+                # Keep unlinked draft trigger nodes without a key as warnings so
+                # existing draft-property tests remain valid, while linked trigger
+                # nodes and any invalid segment/hold range fail strictly.
+                if item.get("code") == "MISSING_TRIGGER_KEY" and not is_linked:
+                    warnings.append(record)
+                else:
+                    errors.append(record)
         if node.inputs or node.outputs:
             if node.bl_idname not in GRAPH_PRIMITIVES and not any(socket.is_linked for socket in list(node.inputs) + list(node.outputs)):
                 warnings.append({"code": "DISCONNECTED_NODE", "tree": tree.name, "node": node.name})

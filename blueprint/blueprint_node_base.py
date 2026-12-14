@@ -16,11 +16,58 @@ class MIMISubmeshListItem(PropertyGroup):
     name: bpy.props.StringProperty(name=tr("Submesh"), default="") # type: ignore
 
 
+def _get_socket_frame_length(socket):
+    """Read the effective base-frame length for one timeline input socket."""
+    node = getattr(socket, "node", None)
+    if node is None or getattr(node, "bl_idname", "") not in ("MIMINode_TimeSwitch", "MIMINode_TimePosSwitch"):
+        return 1.0
+    if getattr(socket, "is_output", False):
+        return 1.0
+    inputs = list(getattr(node, "inputs", ()))
+    if socket not in inputs:
+        return 1.0
+    from .blueprint_time_ui import get_node_frame_length
+    return get_node_frame_length(node, inputs.index(socket))
+
+
+def _set_socket_frame_length(socket, value):
+    """Write one timeline input socket's frame length into node.frame_segments."""
+    node = getattr(socket, "node", None)
+    if node is None or getattr(node, "bl_idname", "") not in ("MIMINode_TimeSwitch", "MIMINode_TimePosSwitch"):
+        return
+    if getattr(socket, "is_output", False):
+        return
+    inputs = list(getattr(node, "inputs", ()))
+    if socket not in inputs:
+        return
+    from .blueprint_time_ui import set_node_frame_length
+    set_node_frame_length(node, inputs.index(socket), float(value))
+
+
 @translatable
 class MIMISocketObject(NodeSocket):
     '''Custom Socket for Object Data'''
     bl_idname = 'MIMISocketObject'
     bl_label = 'Object Socket'
+
+    # Virtual proxy property: reads/writes node.frame_segments so the node's
+    # segment collection stays the single source of truth for humans and AI.
+    frame_length: bpy.props.FloatProperty(
+        name=tr("Frame Length"),
+        description=tr(
+            "Length of this frame in base frames (1.0 = normal speed, "
+            "2.0 = twice as slow, 0.5 = twice as fast)"
+        ),
+        default=1.0,
+        min=0.01,
+        max=100000.0,
+        soft_min=0.1,
+        soft_max=120.0,
+        step=10,
+        precision=2,
+        get=_get_socket_frame_length,
+        set=_set_socket_frame_length,
+    )  # type: ignore
 
     def draw_color(self, context, node):
         return (0.0, 0.8, 0.8, 1.0) # Cyan/Teal
@@ -39,6 +86,17 @@ class MIMISocketObject(NodeSocket):
                 if caption in _historical_titles(source):
                     caption = tr(source)
                     break
+        # Dynamic mod frame inputs show a compact inline frame-length field
+        # right next to each Frame N label, whether linked or unlinked.
+        if (
+            not getattr(self, "is_output", False)
+            and getattr(node, "bl_idname", "") in ("MIMINode_TimeSwitch", "MIMINode_TimePosSwitch")
+            and hasattr(node, "frame_segments")
+        ):
+            split = layout.split(factor=0.42)
+            split.label(text=caption)
+            split.prop(self, "frame_length", text=tr("Len"))
+            return
         layout.label(text=caption)
 
 # 1. Define the custom node tree type

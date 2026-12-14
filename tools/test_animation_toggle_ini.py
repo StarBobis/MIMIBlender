@@ -131,18 +131,35 @@ class Runtime:
         self.run([line[5:] for line in present if line.startswith("post ")], time)
 
 
-def build_combined(modules, start_enabled, playback_mode="LOOP"):
+def build_combined(
+    modules,
+    start_enabled,
+    playback_mode="LOOP",
+    frame_durations=None,
+    trigger_end_mode="RESET",
+    trigger_hold_frame=0,
+):
     """Use all real writers, including shared shape output and Position copies."""
     helper = modules[support.TEST_PKG + ".common.m_ini_helper"].M_IniHelper
     builder = modules[support.TEST_PKG + ".common.m_ini_builder"].M_IniBuilder()
     blueprint = support.make_fake_blueprint_model(modules)
     timeline = blueprint.keyname_mkey_dict["$dyntime0"]
-    settings = types.SimpleNamespace(toggle_key=" f6 ", start_enabled=start_enabled, playback_mode=playback_mode)
+    settings = types.SimpleNamespace(
+        toggle_key=" f6 ",
+        start_enabled=start_enabled,
+        playback_mode=playback_mode,
+        trigger_end_mode=trigger_end_mode,
+        trigger_hold_frame=trigger_hold_frame,
+    )
     timeline.fps = 10
+    if frame_durations is not None:
+        timeline.frame_durations = list(frame_durations)
     timeline.configure_animation_toggle(settings)
     key_type = modules[support.TEST_PKG + ".common.m_key"].M_Key
     shape = key_type(key_name="$shapekey0", key_type="time_shapekey", fps=10,
                      value_list=[0, 1, 2], weight_list=[0.25, 0.6, 1.0], initialize_value=0.25)
+    if frame_durations is not None:
+        shape.frame_durations = list(frame_durations)
     shape.configure_animation_toggle(settings)
     # A legacy weight-cycle binding must never compete with the toggle driver.
     shape.initialize_vk_str = "F2"
@@ -286,8 +303,124 @@ def test_configuration(modules):
         raise AssertionError("Expected an unknown playback mode to fail")
     # Old files without the property stay loops, even with a key set.
     key.configure_animation_toggle(types.SimpleNamespace(toggle_key="F6"))
-    assert key.playback_mode == "loop"
-    print("PASS: old-file defaults, binding normalization and delimiter rejection")
+    assert key.playback_mode == "loop" and key.trigger_end_mode == "reset"
+    # Trigger end modes normalize cleanly; invalid values fail fast.
+    key.configure_animation_toggle(types.SimpleNamespace(
+        toggle_key="F6", playback_mode="TRIGGER", trigger_end_mode="HOLD_LAST",
+    ))
+    assert key.trigger_end_mode == "hold_last"
+    key.configure_animation_toggle(types.SimpleNamespace(
+        toggle_key="F6", playback_mode="TRIGGER", trigger_end_mode="HOLD_FRAME", trigger_hold_frame=2,
+    ))
+    assert key.trigger_end_mode == "hold_frame" and key.trigger_hold_frame == 2
+    for bad_settings in (
+        types.SimpleNamespace(toggle_key="F6", playback_mode="TRIGGER", trigger_end_mode="invalid"),
+        types.SimpleNamespace(toggle_key="F6", playback_mode="TRIGGER", trigger_end_mode="HOLD_FRAME", trigger_hold_frame=-1),
+    ):
+        try:
+            key.configure_animation_toggle(bad_settings)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("Expected invalid trigger hold setting to fail")
+    print("PASS: old-file defaults, binding normalization, trigger hold config and delimiter rejection")
+
+
+def test_segmented_loop_and_trigger_hold_lifecycles(modules):
+    """Verify variable segment lengths plus HOLD_LAST and HOLD_FRAME lifecycles.
+
+    At fps=10 with frame_durations=[1.0, 4.0, 2.0]:
+      - Frame 0: [0.0, 0.1) s  (weight 0.25)
+      - Frame 1: [0.1, 0.5) s  (weight 0.60)
+      - Frame 2: [0.5, 0.7) s  (weight 1.00)
+      Total play-through period = 0.7 s.
+    """
+    durations = [1.0, 4.0, 2.0]
+    target = "Resource65b9cf5aPositionTimeBase"
+    original = "Resource65b9cf5aPositionTimeOriginal"
+    frame_prefix = "Resource65b9cf5aPositionTimeFrame.dyntime0_"
+
+    # 1. Segmented Loop with Toggle.
+    loop_rt = build_combined(modules, True, playback_mode="LOOP", frame_durations=durations)
+    loop_rt.step(10.0)
+    assert loop_rt.values["$dyntime0"] == 0 and loop_rt.values["$shapekey0"] == 0.25
+    loop_rt.step(10.09)
+    assert loop_rt.values["$dyntime0"] == 0
+    loop_rt.step(10.12)
+    assert loop_rt.values["$dyntime0"] == 1 and loop_rt.values["$shapekey0"] == 0.6
+    # Frame 1 lasts 0.4 s (until 10.5), so 10.45 still holds Frame 1.
+    loop_rt.step(10.45)
+    assert loop_rt.values["$dyntime0"] == 1 and loop_rt.resources[target] == frame_prefix + "1"
+    loop_rt.step(10.55)
+    assert loop_rt.values["$dyntime0"] == 2 and loop_rt.values["$shapekey0"] == 1.0
+    # After 0.7 s total period, loop wraps cleanly back to Frame 0.
+    loop_rt.step(10.75)
+    assert loop_rt.values["$dyntime0"] == 0 and loop_rt.values["$shapekey0"] == 0.25
+
+    # 2. Segmented Trigger with HOLD_LAST (stays on Frame 2 / weight 1.0).
+    hold_last_rt = build_combined(
+        modules,
+        True,
+        playback_mode="TRIGGER",
+        frame_durations=durations,
+        trigger_end_mode="HOLD_LAST",
+    )
+    # Before first trigger: idle initial state (frame 0, weight 0, base Position).
+    hold_last_rt.step(100.0)
+    assert hold_last_rt.values["$mimi_anim_dyntime0_playing"] == 0
+    assert hold_last_rt.values["$dyntime0"] == 0
+    assert hold_last_rt.values["$shapekey0"] == 0
+    assert hold_last_rt.resources[target] == original
+    # Trigger playback at t=200.0.
+    hold_last_rt.step(200.0, press="F6")
+    assert hold_last_rt.values["$mimi_anim_dyntime0_playing"] == 1
+    assert hold_last_rt.values["$dyntime0"] == 0 and hold_last_rt.values["$shapekey0"] == 0.25
+    hold_last_rt.step(200.35)
+    assert hold_last_rt.values["$dyntime0"] == 1 and hold_last_rt.values["$shapekey0"] == 0.6
+    hold_last_rt.step(200.60)
+    assert hold_last_rt.values["$dyntime0"] == 2 and hold_last_rt.values["$shapekey0"] == 1.0
+    # Past 0.7 s: enters state 2 and holds Frame 2, weight 1.0, and Position Frame 2.
+    hold_last_rt.step(200.80)
+    assert hold_last_rt.values["$mimi_anim_dyntime0_playing"] == 2
+    assert hold_last_rt.values["$dyntime0"] == 2 and hold_last_rt.values["$shapekey0"] == 1.0
+    assert hold_last_rt.resources[target] == frame_prefix + "2"
+    copies_while_holding = hold_last_rt.copies
+    # Holding across later frames must keep the Position frame cached (no extra copies).
+    hold_last_rt.step(500.0)
+    assert hold_last_rt.values["$mimi_anim_dyntime0_playing"] == 2
+    assert hold_last_rt.values["$dyntime0"] == 2 and hold_last_rt.values["$shapekey0"] == 1.0
+    assert hold_last_rt.resources[target] == frame_prefix + "2"
+    assert hold_last_rt.copies == copies_while_holding
+    # Pressing again replays cleanly from Frame 0.
+    hold_last_rt.step(600.0, press="F6")
+    assert hold_last_rt.values["$mimi_anim_dyntime0_playing"] == 1
+    assert hold_last_rt.values["$dyntime0"] == 0 and hold_last_rt.values["$shapekey0"] == 0.25
+    assert hold_last_rt.resources[target] == frame_prefix + "0"
+
+    # 3. Segmented Trigger with HOLD_FRAME=1 (stays on Frame 1 / weight 0.6).
+    hold_frame_rt = build_combined(
+        modules,
+        True,
+        playback_mode="TRIGGER",
+        frame_durations=durations,
+        trigger_end_mode="HOLD_FRAME",
+        trigger_hold_frame=1,
+    )
+    hold_frame_rt.step(50.0)
+    assert hold_frame_rt.resources[target] == original and hold_frame_rt.values["$shapekey0"] == 0
+    hold_frame_rt.step(60.0, press="F6")
+    hold_frame_rt.step(60.60)
+    assert hold_frame_rt.values["$dyntime0"] == 2 and hold_frame_rt.resources[target] == frame_prefix + "2"
+    # Once finished (> 0.7 s), jumps to and holds Frame 1 (and weight 0.6).
+    hold_frame_rt.step(60.75)
+    assert hold_frame_rt.values["$mimi_anim_dyntime0_playing"] == 2
+    assert hold_frame_rt.values["$dyntime0"] == 1 and hold_frame_rt.values["$shapekey0"] == 0.6
+    assert hold_frame_rt.resources[target] == frame_prefix + "1"
+    copies_at_hold = hold_frame_rt.copies
+    hold_frame_rt.step(90.0)
+    assert hold_frame_rt.values["$dyntime0"] == 1 and hold_frame_rt.resources[target] == frame_prefix + "1"
+    assert hold_frame_rt.copies == copies_at_hold
+    print("PASS: variable segment loop/trigger, HOLD_LAST, HOLD_FRAME, Position cache and replay")
 
 
 if __name__ == "__main__":
@@ -297,4 +430,5 @@ if __name__ == "__main__":
     test_configuration(modules)
     test_toggle_lifecycle(modules)
     test_trigger_lifecycle(modules)
+    test_segmented_loop_and_trigger_hold_lifecycles(modules)
     print("ALL ANIMATION TOGGLE INI TESTS PASSED")

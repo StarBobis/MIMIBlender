@@ -192,8 +192,41 @@ def test_toggle_aliases_and_shape_config():
     for binding, enabled in (("F7", False), ("CTRL F6", True), ("", False)):
         position.toggle_key, position.start_enabled = binding, enabled
         # Match the shared-alias validation's current combined contract.
-        # It rejects mismatched playback, toggle bindings and initial state.
-        rejects(lambda: model._parse_time_switch_node(position, [], True), "same playback mode, animation toggle key and start state")
+        # It rejects mismatched playback, toggle bindings, initial state and hold settings.
+        rejects(lambda: model._parse_time_switch_node(position, [], True), "same playback mode, animation toggle key, start state and trigger hold settings")
+
+    # Shared-alias conflict detection must also reject mismatched segment lengths
+    # and mismatched trigger end-hold targets.
+    seg_model = new_blueprint()
+    first_seg = time_node(prefix="seg_a", count=3)
+    first_seg.toggle_key = "F9"
+    first_seg.playback_mode = "TRIGGER"
+    first_seg.trigger_end_mode = "HOLD_FRAME"
+    first_seg.trigger_hold_frame = 1
+    first_seg.frame_segments = [types.SimpleNamespace(name="Slow", start_frame=0, end_frame=1, frame_length=2.5)]
+    second_seg = time_node(prefix="seg_b", count=3)
+    second_seg.toggle_key = "F9"
+    second_seg.playback_mode = "TRIGGER"
+    second_seg.trigger_end_mode = "HOLD_FRAME"
+    second_seg.trigger_hold_frame = 1
+    second_seg.frame_segments = [types.SimpleNamespace(name="Slow", start_frame=0, end_frame=1, frame_length=2.5)]
+    seg_model._parse_time_switch_node(first_seg, [])
+    seg_model._parse_time_switch_node(second_seg, [], True)
+    assert seg_model.keyname_mkey_dict["$shared"].frame_durations == [2.5, 2.5, 1.0]
+    assert seg_model.keyname_mkey_dict["$shared"].trigger_end_mode == "hold_frame"
+    assert seg_model.keyname_mkey_dict["$shared"].trigger_hold_frame == 1
+    second_seg.trigger_hold_frame = 2
+    rejects(lambda: seg_model._parse_time_switch_node(second_seg, [], True), "trigger hold settings")
+    second_seg.trigger_hold_frame = 1
+    second_seg.frame_segments = [types.SimpleNamespace(name="Other", start_frame=0, end_frame=1, frame_length=3.0)]
+    rejects(lambda: seg_model._parse_time_switch_node(second_seg, [], True), "matching frame segment lengths")
+    # Out-of-range hold frame must fail clearly during parsing.
+    bad_hold = time_node(alias="badhold", count=2)
+    bad_hold.toggle_key = "F9"
+    bad_hold.playback_mode = "TRIGGER"
+    bad_hold.trigger_end_mode = "HOLD_FRAME"
+    bad_hold.trigger_hold_frame = 2
+    rejects(lambda: new_blueprint()._parse_time_switch_node(bad_hold, []), "out of range")
     # Single-frame draw nodes keep a configured switch; blank-key legacy
     # nodes are still allowed to use their old pass-through optimization.
     single = new_blueprint()
@@ -509,8 +542,12 @@ def test_rebake_wiring_and_large_ranges():
     """Re-baking replaces a timeline's private Object List without cross-talk."""
     from animation_test_addon.blueprint.blueprint_node_base import MIMISocketObject, MIMIBlueprintTree
     from animation_test_addon.blueprint.blueprint_node_object_list import MIMIObjectListItem, MIMINode_Object_List
+    from animation_test_addon.blueprint.blueprint_time_ui import MIMIAnimationSegmentItem
     from animation_test_addon.blueprint.blueprint_node_time_switch import MIMINode_TimeSwitch
-    classes = [MIMISocketObject, MIMIBlueprintTree, MIMIObjectListItem, MIMINode_Object_List, MIMINode_TimeSwitch]
+    classes = [
+        MIMISocketObject, MIMIBlueprintTree, MIMIObjectListItem,
+        MIMINode_Object_List, MIMIAnimationSegmentItem, MIMINode_TimeSwitch,
+    ]
     tree = None
     try:
         # The old stand-in modeled Object Info nodes and missed list ownership
@@ -613,34 +650,108 @@ def test_naraka_toggle_weights():
 def test_toggle_rna_roundtrip():
     """Register real Blender nodes and round-trip their controls in a library.
 
-    This catches missing RNA annotations and confirms old defaults, node copy
-    behavior and saved blend data without loading or replacing a user scene.
+    This catches missing RNA annotations and confirms old defaults, inline
+    socket/weight proxy sync, segment helpers, node copy behavior and saved
+    blend data without loading or replacing a user scene.
     """
     from animation_test_addon.blueprint.blueprint_node_base import MIMISocketObject, MIMIBlueprintTree
-    from animation_test_addon.blueprint.blueprint_node_time_switch import MIMINode_TimeSwitch
+    from animation_test_addon.blueprint.blueprint_time_ui import (
+        MIMIAnimationSegmentItem,
+        MMT_OT_TimeSwitch_AddSegment,
+        MMT_OT_TimeSwitch_RemoveSegment,
+        MMT_OT_TimeSwitch_ResetSegments,
+    )
+    from animation_test_addon.blueprint.blueprint_node_time_switch import (
+        MIMINode_TimeSwitch,
+        MMT_OT_TimeSwitch_AddSocket,
+        MMT_OT_TimeSwitch_RemoveSocket,
+    )
     from animation_test_addon.blueprint.blueprint_node_time_pos_switch import MIMINode_TimePosSwitch
-    from animation_test_addon.blueprint.blueprint_node_time_shapekey import MIMINode_TimeShapeKey, MIMINodeTimeShapeKeyWeightItem
-    classes = [MIMISocketObject, MIMIBlueprintTree, MIMINodeTimeShapeKeyWeightItem,
-               MIMINode_TimeSwitch, MIMINode_TimePosSwitch, MIMINode_TimeShapeKey]
+    from animation_test_addon.blueprint.blueprint_node_time_shapekey import (
+        MIMINode_TimeShapeKey,
+        MIMINodeTimeShapeKeyWeightItem,
+        MMT_OT_TimeShapeKey_AddWeight,
+        MMT_OT_TimeShapeKey_RemoveWeight,
+    )
+    classes = [
+        MIMISocketObject, MIMIBlueprintTree, MIMIAnimationSegmentItem,
+        MIMINodeTimeShapeKeyWeightItem,
+        MMT_OT_TimeSwitch_AddSegment, MMT_OT_TimeSwitch_RemoveSegment, MMT_OT_TimeSwitch_ResetSegments,
+        MMT_OT_TimeSwitch_AddSocket, MMT_OT_TimeSwitch_RemoveSocket,
+        MMT_OT_TimeShapeKey_AddWeight, MMT_OT_TimeShapeKey_RemoveWeight,
+        MIMINode_TimeSwitch, MIMINode_TimePosSwitch, MIMINode_TimeShapeKey,
+    ]
     trees = []
     try:
         for cls in classes:
             bpy.utils.register_class(cls)
         tree = bpy.data.node_groups.new("toggle_roundtrip", "MIMIBlueprintTreeType")
         trees.append(tree)
-        for cls in classes[-3:]:
+        for cls in (MIMINode_TimeSwitch, MIMINode_TimePosSwitch, MIMINode_TimeShapeKey):
             node = tree.nodes.new(cls.bl_idname)
             assert node.toggle_key == "" and node.start_enabled
+            assert node.trigger_end_mode == "RESET" and node.trigger_hold_frame == 0
+            assert len(node.frame_segments) == 0
             node.toggle_key, node.start_enabled = "CTRL F6", False
+            node.playback_mode = "TRIGGER"
+            node.trigger_end_mode = "HOLD_FRAME"
+            node.trigger_hold_frame = 1
+
+        # Verify inline socket proxy sync, automatic merging/splitting and removal trim.
+        draw_node = next(n for n in tree.nodes if n.bl_idname == "MIMINode_TimeSwitch")
+        for idx in range(1, 4):
+            draw_node.inputs.new("MIMISocketObject", "Frame " + str(idx))
+        draw_node.inputs[0].frame_length = 2.5
+        draw_node.inputs[1].frame_length = 2.5
+        assert len(draw_node.frame_segments) == 1
+        assert (draw_node.frame_segments[0].start_frame, draw_node.frame_segments[0].end_frame) == (0, 1)
+        draw_node.inputs[3].frame_length = 4.0
+        assert abs(draw_node.inputs[3].frame_length - 4.0) < 1e-5
+        # Removing the last socket trims trailing segments automatically.
+        bpy.ops.mimi.time_switch_remove_socket(tree_name=tree.name, node_name=draw_node.name)
+        assert len(draw_node.inputs) == 3
+        assert len(draw_node.frame_segments) == 1
+        # Editing inside a named segment splits around that frame cleanly.
+        draw_node.set_frame_segment(0, 2, 3.0, label="SlowPart")
+        draw_node.inputs[1].frame_length = 0.5
+        assert [(s.label, s.start_frame, s.end_frame, round(s.frame_length, 2)) for s in draw_node.frame_segments] == [
+            ("SlowPart", 0, 0, 3.0),
+            ("", 1, 1, 0.5),
+            ("SlowPart", 2, 2, 3.0),
+        ]
+        summary = draw_node.get_timeline_summary()
+        assert summary["valid"] and abs(summary["total_base_frames"] - 6.5) < 1e-5
+        assert summary["resolved_hold_frame"] == 1
+
+        # Verify TimeShapeKey per-row frame_length proxy and summary.
+        shape_node = next(n for n in tree.nodes if n.bl_idname == "MIMINode_TimeShapeKey")
+        for w in (0.0, 0.5, 1.0):
+            item = shape_node.weights.add()
+            item.weight = w
+        shape_node.weights[2].frame_length = 5.0
+        assert abs(shape_node.weights[2].frame_length - 5.0) < 1e-5
+        assert abs(shape_node.weights[0].frame_length - 1.0) < 1e-5
+        assert shape_node.get_timeline_summary()["resolved_hold_frame"] == 1
+
+        # Save and reload through a real .blend library to verify persistence.
         with tempfile.TemporaryDirectory() as folder:
             path = os.path.join(folder, "toggles.blend")
             bpy.data.libraries.write(path, {tree})
             with bpy.data.libraries.load(path, link=False) as (source, target):
                 target.node_groups = source.node_groups
             trees.extend(target.node_groups)
-        for node in trees[-1].nodes:
+        reloaded = trees[-1]
+        for node in reloaded.nodes:
             assert node.toggle_key == "CTRL F6" and not node.start_enabled
-        print("PASS: all three Blender RNA controls and blend-library roundtrip")
+            assert node.playback_mode == "TRIGGER"
+            assert node.trigger_end_mode == "HOLD_FRAME" and node.trigger_hold_frame == 1
+        reloaded_draw = next(n for n in reloaded.nodes if n.bl_idname == "MIMINode_TimeSwitch")
+        assert abs(reloaded_draw.inputs[0].frame_length - 3.0) < 1e-5
+        assert abs(reloaded_draw.inputs[1].frame_length - 0.5) < 1e-5
+        assert abs(reloaded_draw.inputs[2].frame_length - 3.0) < 1e-5
+        reloaded_shape = next(n for n in reloaded.nodes if n.bl_idname == "MIMINode_TimeShapeKey")
+        assert abs(reloaded_shape.weights[2].frame_length - 5.0) < 1e-5
+        print("PASS: all three Blender RNA controls, inline proxies, segment edits and blend-library roundtrip")
     finally:
         # Remove only test-created trees before unregistering their node types.
         for tree in trees:

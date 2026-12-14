@@ -320,6 +320,9 @@ class MMT_OT_BakeAnimationToTimeSwitch(I18nOperator):
         while len(node.inputs) > len(baked_objects):
             node.inputs.remove(node.inputs[-1])
         renumber_time_switch_sockets(node)
+        # Clear stale segment ranges that belonged to the previous frame layout.
+        if hasattr(node, "frame_segments"):
+            node.frame_segments.clear()
 
         # Only this timeline's private list is rebuilt; other wires survive.
         list_node.object_items.clear()

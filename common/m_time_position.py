@@ -147,9 +147,15 @@ def append_time_position_sections(ini_builder: M_IniBuilder, blueprint_model, dr
                 # must restore the separately connected base, not frame zero.
                 # Keep enabled in the selection gate so the cache sees -1/off.
                 if getattr(timeline, "playback_mode", "loop") == "trigger":
-                    # One-shot playback gates on the playing flag: after the
-                    # play-through the base Position is restored again.
-                    conditions.append(timeline.animation_control_name() + "_playing == 1")
+                    if timeline.resolved_trigger_hold_frame() is not None:
+                        # Playing (1) and finished-hold (2) both display the
+                        # active Position frame; only idle/untriggered (0)
+                        # restores the original base Position buffer.
+                        conditions.append(timeline.animation_control_name() + "_playing >= 1")
+                    else:
+                        # Reset mode restores the base Position buffer once
+                        # the one-shot play-through completes.
+                        conditions.append(timeline.animation_control_name() + "_playing == 1")
                 elif timeline.toggle_key:
                     conditions.append(timeline.animation_control_name() + "_enabled == 1")
                 # Group validation guarantees that all providers share a gate.

@@ -127,6 +127,7 @@ def load_real_modules():
     """Load the bpy-free addon modules for real (by file path)."""
     modules = {}
     for dotted, relative in (
+        (TEST_PKG + ".common.m_time_timeline", "common/m_time_timeline.py"),
         (TEST_PKG + ".common.m_key", "common/m_key.py"),
         (TEST_PKG + ".common.m_ini_builder", "common/m_ini_builder.py"),
         (TEST_PKG + ".common.m_control_flow", "common/m_control_flow.py"),
@@ -238,13 +239,103 @@ def test_frame_formula_exactness():
     print("test_frame_formula_exactness OK")
 
 
+def test_segmented_time_key_sections(modules):
+    """Variable per-segment lengths compress adjacent runs and emit clamped branches."""
+    m_key_mod = modules[TEST_PKG + ".common.m_key"]
+    ini_helper_mod = modules[TEST_PKG + ".common.m_ini_helper"]
+    ini_builder_mod = modules[TEST_PKG + ".common.m_ini_builder"]
+
+    # 6 frames: frames 0..1 hold 2.0 each, frame 2 holds 5.0 (single-frame run),
+    # frames 3..5 run fast at 0.5 each -> 3 compressed runs, total = 10.5 base frames.
+    time_key = m_key_mod.M_Key()
+    time_key.key_name = "$dyntime0"
+    time_key.key_type = "time"
+    time_key.fps = 10.0
+    time_key.value_list = [0, 1, 2, 3, 4, 5]
+    time_key.frame_durations = [2.0, 2.0, 5.0, 0.5, 0.5, 0.5]
+
+    ini_builder = ini_builder_mod.M_IniBuilder()
+    ini_helper_mod.M_IniHelper.add_branch_key_sections(
+        ini_builder=ini_builder,
+        key_name_mkey_dict={"$dyntime0": time_key},
+    )
+    with tempfile.TemporaryDirectory() as temp_dir:
+        ini_text = build_ini_text(ini_builder, os.path.join(temp_dir, "segmented.ini"))
+
+    assert "local $mimi_anim_dyntime0_phase\n" in ini_text, ini_text
+    assert "$mimi_anim_dyntime0_phase = time % 1.05\n" in ini_text, ini_text
+    assert "local $mimi_anim_dyntime0_step\n" in ini_text, ini_text
+    # Single-frame middle run assigns frame 2 directly without division.
+    assert "  $dyntime0 = 2\n" in ini_text, ini_text
+    # Final run uses else + upper clamp so float32 boundary rounding never wraps.
+    assert "  elif $mimi_anim_dyntime0_step >= 3\n" in ini_text, ini_text
+    assert "    $mimi_anim_dyntime0_step = 2\n" in ini_text, ini_text
+    assert "  $dyntime0 = 3 + $mimi_anim_dyntime0_step\n" in ini_text, ini_text
+    print("test_segmented_time_key_sections OK")
+
+
+def test_segmented_float32_exactness(modules):
+    """Per-operator float32 simulation across segment boundaries must stay monotonic."""
+    timeline_mod = modules[TEST_PKG + ".common.m_time_timeline"]
+
+    def f32(value):
+        return struct.unpack("<f", struct.pack("<f", value))[0]
+
+    def evaluate_runs_f32(runs, total_seconds, time_value, wrap):
+        # Mirror 3Dmigoto's float32 operator evaluation on the emitted logic.
+        phase = f32(math.fmod(f32(time_value), f32(total_seconds))) if wrap else f32(time_value)
+        last_idx = len(runs) - 1
+        for idx, run in enumerate(runs):
+            if idx < last_idx and not (phase < f32(run["end_seconds"])):
+                continue
+            if run["count"] == 1:
+                return run["start_frame"]
+            local_t = phase if idx == 0 else f32(phase - f32(run["start_seconds"]))
+            step = f32(math.floor(f32(local_t / f32(run["step_seconds"]))))
+            if step < 0:
+                step = 0.0
+            elif step >= run["count"]:
+                step = float(run["count"] - 1)
+            return int(run["start_frame"] + step)
+        raise AssertionError("Unreachable")
+
+    for fps in (12.0, 23.976, 60.0):
+        durations = [2.5, 2.5, 2.5, 0.25, 0.25, 8.0, 1.0, 1.0, 1.0, 1.0]
+        compressed = timeline_mod.compress_duration_runs(durations, fps)
+        runs = compressed["runs"]
+        total = compressed["total_seconds"]
+        # Probe exact float32 ULP neighbors around every run boundary and step.
+        probe_times = [0.0]
+        for run in runs:
+            for mark in (run["start_seconds"], run["end_seconds"], run["start_seconds"] + run["step_seconds"]):
+                if mark > 0:
+                    bits = struct.unpack("<I", struct.pack("<f", mark))[0]
+                    for delta in (-2, -1, 0, 1, 2):
+                        candidate = struct.unpack("<f", struct.pack("<I", bits + delta))[0]
+                        if 0.0 <= candidate < total:
+                            probe_times.append(candidate)
+        probe_times.sort()
+        previous = -1
+        for t in probe_times:
+            frame = evaluate_runs_f32(runs, total, t, wrap=False)
+            assert 0 <= frame < len(durations), (fps, t, frame)
+            assert frame >= previous, ("non-monotonic frame jump", fps, t, previous, frame)
+            previous = frame
+            # Wrapping mode at large uptime must always yield a valid frame index.
+            wrapped = evaluate_runs_f32(runs, total, t + 10000.0, wrap=True)
+            assert 0 <= wrapped < len(durations), (fps, t, wrapped)
+    print("test_segmented_float32_exactness OK")
+
+
 def main():
     ensure_parent_packages()
     install_stubs()
     modules = load_real_modules()
     test_time_key_sections(modules)
+    test_segmented_time_key_sections(modules)
     test_time_condition_str(modules)
     test_frame_formula_exactness()
+    test_segmented_float32_exactness(modules)
     print("ALL TIME SWITCH TESTS PASSED")
 
 

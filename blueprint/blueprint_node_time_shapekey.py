@@ -42,6 +42,74 @@ from ..blueprint.blueprint_time_range import (
     trailing_static_frame_info,
 )
 from .blueprint_node_base import MIMINodeBase
+from .blueprint_time_ui import (
+    MIMIAnimationSegmentItem,
+    clear_node_frame_segments,
+    draw_frame_segments_box,
+    draw_trigger_end_controls,
+    get_node_frame_length,
+    get_node_timeline_summary,
+    set_node_frame_length,
+    set_node_frame_segment,
+    trigger_end_mode_items,
+    trim_node_frame_segments,
+)
+
+
+# Pointer cache mapping weight-item pointer -> (node_name, index) within a tree.
+# Every hit verifies as_pointer() so stale entries can never read the wrong item.
+_WEIGHT_ITEM_CACHE = {}
+
+
+def _refresh_weight_cache(node):
+    """Populate the fast pointer lookup for one TimeShapeKey node before drawing."""
+    tree = getattr(node, "id_data", None)
+    if tree is None:
+        return
+    tree_ptr = tree.as_pointer()
+    for idx, item in enumerate(getattr(node, "weights", ())):
+        _WEIGHT_ITEM_CACHE[(tree_ptr, item.as_pointer())] = (node.name, idx)
+
+
+def _find_weight_owner_and_index(item):
+    """Resolve the owning MIMINode_TimeShapeKey and 0-based index of a weight item."""
+    tree = getattr(item, "id_data", None)
+    if tree is None:
+        return None, -1
+    tree_ptr = tree.as_pointer()
+    item_ptr = item.as_pointer()
+    cached = _WEIGHT_ITEM_CACHE.get((tree_ptr, item_ptr))
+    if cached is not None:
+        node_name, idx = cached
+        node = tree.nodes.get(node_name)
+        if node is not None and 0 <= idx < len(node.weights):
+            if node.weights[idx].as_pointer() == item_ptr:
+                return node, idx
+    # Fallback scan when called outside draw_buttons (e.g. scripts or automation).
+    for node in getattr(tree, "nodes", ()):
+        if getattr(node, "bl_idname", "") != "MIMINode_TimeShapeKey":
+            continue
+        for idx, candidate in enumerate(node.weights):
+            if candidate.as_pointer() == item_ptr:
+                _WEIGHT_ITEM_CACHE[(tree_ptr, item_ptr)] = (node.name, idx)
+                return node, idx
+    return None, -1
+
+
+def _get_weight_frame_length(item):
+    """Read this weight frame's length from the owning node's frame_segments."""
+    node, idx = _find_weight_owner_and_index(item)
+    if node is None or idx < 0:
+        return 1.0
+    return get_node_frame_length(node, idx)
+
+
+def _set_weight_frame_length(item, value):
+    """Write this weight frame's length back into the owning node's frame_segments."""
+    node, idx = _find_weight_owner_and_index(item)
+    if node is None or idx < 0:
+        return
+    set_node_frame_length(node, idx, float(value))
 
 
 class MIMINodeTimeShapeKeyWeightItem(bpy.types.PropertyGroup):
@@ -53,6 +121,24 @@ class MIMINodeTimeShapeKeyWeightItem(bpy.types.PropertyGroup):
         soft_min=0.0,
         soft_max=1.0,
     ) # type: ignore
+    # Proxy view onto node.frame_segments so humans and scripts can edit
+    # per-frame lengths directly without duplicating stored timing state.
+    frame_length: bpy.props.FloatProperty(
+        name=tr("Frame Length"),
+        description=tr(
+            "Length of this frame in base frames (1.0 = normal speed, "
+            "2.0 = twice as slow, 0.5 = twice as fast)"
+        ),
+        default=1.0,
+        min=0.01,
+        max=100000.0,
+        soft_min=0.1,
+        soft_max=120.0,
+        step=10,
+        precision=2,
+        get=_get_weight_frame_length,
+        set=_set_weight_frame_length,
+    ) # type: ignore
 
 
 class MMT_OT_TimeShapeKey_AddWeight(I18nOperator):
@@ -61,10 +147,13 @@ class MMT_OT_TimeShapeKey_AddWeight(I18nOperator):
     bl_label = "Add Weight Frame"
     bl_options = {'REGISTER', 'UNDO'}
 
+    tree_name: bpy.props.StringProperty(default="") # type: ignore
     node_name: bpy.props.StringProperty() # type: ignore
 
     def execute(self, context):
-        tree = getattr(context.space_data, "edit_tree", None) or getattr(context.space_data, "node_tree", None)
+        tree = bpy.data.node_groups.get(self.tree_name) if self.tree_name else None
+        if tree is None:
+            tree = getattr(context.space_data, "edit_tree", None) or getattr(context.space_data, "node_tree", None)
         if not tree:
             return {'CANCELLED'}
         node = tree.nodes.get(self.node_name)
@@ -79,15 +168,20 @@ class MMT_OT_TimeShapeKey_RemoveWeight(I18nOperator):
     bl_label = "Remove Weight Frame"
     bl_options = {'REGISTER', 'UNDO'}
 
+    tree_name: bpy.props.StringProperty(default="") # type: ignore
     node_name: bpy.props.StringProperty() # type: ignore
 
     def execute(self, context):
-        tree = getattr(context.space_data, "edit_tree", None) or getattr(context.space_data, "node_tree", None)
+        tree = bpy.data.node_groups.get(self.tree_name) if self.tree_name else None
+        if tree is None:
+            tree = getattr(context.space_data, "edit_tree", None) or getattr(context.space_data, "node_tree", None)
         if not tree:
             return {'CANCELLED'}
         node = tree.nodes.get(self.node_name)
         if node and len(node.weights) > 0:
             node.weights.remove(len(node.weights) - 1)
+            # Keep trailing frame segments valid when the last frame is removed.
+            trim_node_frame_segments(node)
         return {'FINISHED'}
 
 
@@ -246,8 +340,10 @@ class MMT_OT_TimeShapeKey_BakeWeights(I18nOperator):
             window_manager.progress_end()
             scene.frame_set(original_frame, subframe=original_subframe)
 
-        # Replace the whole timeline with the baked samples.
+        # Replace the whole timeline with the baked samples and clear stale
+        # segment ranges that referred to the previous frame layout.
         node.weights.clear()
+        clear_node_frame_segments(node)
         for weight in sampled_weights:
             item = node.weights.add()
             item.weight = weight
@@ -340,12 +436,53 @@ class MIMINode_TimeShapeKey(MIMINodeBase):
         description=tr("Initial animation state on load or reload; only used when a toggle key is set."),
         default=True,
     ) # type: ignore
+    # One-shot trigger end behavior: return to 0, hold the last frame's weight,
+    # or hold an explicit 0-based frame's weight until the next press.
+    trigger_end_mode: bpy.props.EnumProperty(
+        name=tr("After Playback"),
+        description=tr("What happens after a one-shot Key Trigger animation finishes playing"),
+        items=trigger_end_mode_items(),
+        default="RESET",
+    ) # type: ignore
+    trigger_hold_frame: bpy.props.IntProperty(
+        name=tr("Hold Frame"),
+        description=tr("0-based frame index to stay on after one-shot playback finishes when After Playback is Hold Specific Frame"),
+        default=0,
+        min=0,
+    ) # type: ignore
+    # Per-segment frame lengths (single source of truth shared by UI and AI).
+    show_frame_segments: bpy.props.BoolProperty(
+        name=tr("Show Frame Segments"),
+        description=tr("Expand or collapse the per-segment frame length editor"),
+        default=False,
+    ) # type: ignore
+    frame_segments: bpy.props.CollectionProperty(
+        type=MIMIAnimationSegmentItem,
+        name=tr("Frame Segments"),
+        description=tr("Inclusive 0-based frame ranges with custom per-frame lengths in base frames"),
+    ) # type: ignore
     comment: bpy.props.StringProperty(
         name=tr("Comment"),
         description=tr("Comment text; written into the config table as comments"),
         default="",
         update=update_comment,
     ) # type: ignore
+
+    # Programmatic helpers for scripts and AI tools operating on live nodes.
+    def get_frame_length(self, frame_index: int) -> float:
+        return get_node_frame_length(self, frame_index)
+
+    def set_frame_length(self, frame_index: int, frame_length: float):
+        set_node_frame_length(self, frame_index, frame_length)
+
+    def set_frame_segment(self, start_frame: int, end_frame: int, frame_length: float, label: str = ""):
+        set_node_frame_segment(self, start_frame, end_frame, frame_length, label)
+
+    def clear_frame_segments(self):
+        clear_node_frame_segments(self)
+
+    def get_timeline_summary(self) -> dict:
+        return get_node_timeline_summary(self)
 
     def init(self, context):
         # The default title is instance data, so bake in the active language.
@@ -359,36 +496,41 @@ class MIMINode_TimeShapeKey(MIMINodeBase):
         self.color = (0.40, 0.56, 0.44)
 
     def draw_buttons(self, context, layout):
+        tree = self.id_data if getattr(self, "id_data", None) else None
+        tree_name = tree.name if tree else ""
+        # Refresh pointer cache once per draw pass so per-row frame_length stays O(1).
+        _refresh_weight_cache(self)
+
         layout.prop(self, "shapekey_name", text=tr("Shape Key Name"))
         layout.prop(self, "playback_mode", text=tr("Playback Mode"))
         layout.prop(self, "fps", text=tr("FPS"))
         layout.prop(self, "comment", text=tr("Comment"))
-        # In trigger mode the key IS the playback trigger, so the initial
-        # on/off state is meaningless and its widget stays disabled.
-        is_trigger = self.playback_mode == "TRIGGER"
-        # Reset only this timeline's weight when the switch is disabled.
-        layout.prop(self, "toggle_key", text=tr("Trigger Key") if is_trigger else tr("Animation Toggle Key"))
-        controls = layout.column()
-        controls.enabled = bool(self.toggle_key.strip()) and not is_trigger
-        controls.prop(self, "start_enabled", text=tr("Start Enabled"))
-        if self.toggle_key.strip():
-            if is_trigger:
-                layout.label(text=tr("Press: play once, then weight returns to 0"), icon='INFO')
-            else:
-                layout.label(text=tr("When off: set shape weight to 0"), icon='INFO')
+        # Shared key, start-state, and one-shot end-hold controls.
+        draw_trigger_end_controls(self, layout, "shapekey")
+
+        # Collapsible per-segment frame length editor plus live total timing.
+        draw_frame_segments_box(self, layout)
 
         row = layout.row(align=True)
         op_add = row.operator("mimi.time_shapekey_add_weight", text=tr("Add"), icon='ADD')
+        op_add.tree_name = tree_name
         op_add.node_name = self.name
         op_rem = row.operator("mimi.time_shapekey_remove_weight", text=tr("Remove"), icon='REMOVE')
+        op_rem.tree_name = tree_name
         op_rem.node_name = self.name
 
-        # One weight per frame, in timeline order.
+        # One weight and frame length per frame, in timeline order.
         box = layout.box()
+        if len(self.weights) > 0:
+            header = box.row(align=True)
+            header.label(text=tr("Frame"))
+            header.label(text=tr("Weight"))
+            header.label(text=tr("Len"))
         for index, item in enumerate(self.weights):
             row = box.row(align=True)
             row.label(text=tr("Frame {count}").format(count=index))
             row.prop(item, "weight", text="")
+            row.prop(item, "frame_length", text="")
         if len(self.weights) == 0:
             box.label(text=tr("(Empty)"), icon='INFO')
 
@@ -399,8 +541,7 @@ class MIMINode_TimeShapeKey(MIMINodeBase):
             icon='ARMATURE_DATA',
         )
         op_bake.node_name = self.name
-        tree = self.id_data if getattr(self, "id_data", None) else None
-        op_bake.tree_name = tree.name if tree else ""
+        op_bake.tree_name = tree_name
 
 
 classes = (

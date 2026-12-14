@@ -459,10 +459,17 @@ class BlueprintExportHelper:
             # per-frame weights (same length, enforced by the node UI).
             m_key.value_list = list(range(len(weight_list)))
             m_key.weight_list = weight_list
+            # Resolve optional per-segment frame lengths and one-shot hold
+            # behavior, then validate the complete timeline before export.
+            from ..common.m_time_timeline import resolve_frame_lengths
+            m_key.frame_durations = resolve_frame_lengths(
+                len(weight_list),
+                getattr(node, "frame_segments", None),
+            )
             # Time toggles are independent of the classic per-weight hotkey.
             # This also initializes disabled animations with zero influence.
             m_key.configure_animation_toggle(node)
-            m_key.timeline_expression()
+            m_key.validate_timeline()
             # These exporters have no time-weight consumer. Reject rather than
             # accepting a node that can only produce a static mesh there.
             if GlobalConfig.logic_name in (LogicName.NTEMI, LogicName.EFMI):

@@ -160,9 +160,14 @@ def set_node_properties(node, values):
     """Set custom properties on a staged node, preserving native row callbacks."""
     base = set(bpy.types.Node.bl_rna.properties.keys())
     allowed = (set(node.bl_rna.properties.keys()) - base) | NODE_PRESENTATION
+    # Apply explicit frame_segments last so a combined weights + frame_segments
+    # payload never depends on JSON key ordering when rebuilding a timeline node.
+    ordered_items = [item for item in values.items() if item[0] != "frame_segments"]
+    if "frame_segments" in values:
+        ordered_items.append(("frame_segments", values["frame_segments"]))
     # Property callbacks are intentionally retained; they own display and IDs.
     # The node's caller rolls back the entire staged graph if a field fails.
-    for name, value in values.items():
+    for name, value in ordered_items:
         prop = node.bl_rna.properties.get(name)
         if name not in allowed or prop is None:
             raise AutomationError("INVALID_PROPERTY", "Node property is not editable", {"property": name})

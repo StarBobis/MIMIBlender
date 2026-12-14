@@ -57,6 +57,8 @@ from .blueprint import blueprint_node_base
 from .blueprint import texture_bind_channels
 from .blueprint import blueprint_node_menu
 from .blueprint import blueprint_node_shapekey
+# Shared timeline segment PropertyGroup and operators register before dynamic mod nodes.
+from .blueprint import blueprint_time_ui
 from .blueprint import blueprint_node_time_switch
 from .blueprint import blueprint_node_time_pos_switch
 from .blueprint import blueprint_node_time_shapekey
@@ -179,6 +181,8 @@ def _register_steps():
     yield blueprint_node_hash_texture.register
     yield blueprint_node_global_slot.register
     yield blueprint_node_wwmi_mod_info.register
+    # Shared segment PropertyGroup and operators must exist before dynamic mod nodes.
+    yield blueprint_time_ui.register
     # Time Switch node and its animation baker register right after the base object nodes.
     yield blueprint_node_time_switch.register
     # Time Position Switch and Time Shape Key build on the same timeline machinery.
@@ -271,6 +275,7 @@ def unregister():
         blueprint_node_time_shapekey.unregister,
         blueprint_node_time_pos_switch.unregister,
         blueprint_node_time_switch.unregister,
+        blueprint_time_ui.unregister,
         blueprint_node_obj.unregister,
         blueprint_node_object_list.unregister,
         blueprint_node_naraka_opacity.unregister,

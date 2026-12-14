@@ -145,6 +145,7 @@ def load_real_modules():
     """Load the bpy-free addon modules for real (by file path)."""
     modules = {}
     for dotted, relative in (
+        (TEST_PKG + ".common.m_time_timeline", "common/m_time_timeline.py"),
         (TEST_PKG + ".common.m_key", "common/m_key.py"),
         (TEST_PKG + ".common.m_shape_layout", "common/m_shape_layout.py"),
         (TEST_PKG + ".common.m_ini_builder", "common/m_ini_builder.py"),

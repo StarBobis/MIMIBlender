@@ -926,10 +926,13 @@ class BluePrintModel:
         if not is_any_socket_linked:
             return
 
-        # Keep even a one-frame node's configured control in the export.
-        # Older one-frame draw nodes without a toggle remain pass-throughs.
+        # Keep even a one-frame node's configured control or timing in export.
+        # Older one-frame draw nodes without a toggle/trigger/segment stay pass-throughs.
         has_toggle = bool(str(getattr(time_node, "toggle_key", "") or "").strip())
-        if len(valid_input_sockets) == 1 and not is_position_switch and not has_toggle:
+        is_trigger_mode = str(getattr(time_node, "playback_mode", "LOOP") or "LOOP").strip().lower() == "trigger"
+        raw_segments = getattr(time_node, "frame_segments", None)
+        has_segments = bool(raw_segments) and len(raw_segments) > 0
+        if len(valid_input_sockets) == 1 and not is_position_switch and not has_toggle and not is_trigger_mode and not has_segments:
             # A one-frame draw switch is a pass-through. A position provider
             # must still replace the separate base object, never draw twice.
             # The pass-through still records provenance, because one static
@@ -946,19 +949,42 @@ class BluePrintModel:
                 "Dynamic mod timeline node '" + time_node.name + "' has an invalid FPS (must be greater than 0)"
             )
 
+        from ..common.m_time_timeline import resolve_frame_lengths
+
         m_key = M_Key()
         m_key.key_name = self._allocate_time_key_name(time_node)
 
+        branch_count = len(valid_input_sockets)
         state_count = self._switch_alias_state_counts.get(
-            m_key.key_name, len(valid_input_sockets)
+            m_key.key_name, branch_count
         )
         m_key.value_list = list(range(state_count))
 
+        # Resolve per-segment frame lengths against this node's own socket
+        # count first so out-of-range edits on this node always report cleanly.
+        node_durations = resolve_frame_lengths(branch_count, raw_segments)
+        if state_count == branch_count:
+            expanded_durations = node_durations
+        else:
+            # Repeat per-branch durations across an LCM-expanded shared alias
+            # period; consistency against sibling nodes is checked below.
+            expanded_durations = [node_durations[index % branch_count] for index in range(state_count)]
+
         m_key.key_type = "time"
         m_key.fps = fps
+        m_key.frame_durations = expanded_durations
         m_key.initialize_value = 0  # Used until the first Present update.
         m_key.configure_animation_toggle(time_node)
-        m_key.timeline_expression()
+        # Validate explicit hold-frame indices against this node's actual
+        # socket count too, so an out-of-range index cannot hide behind LCM.
+        if m_key.playback_mode == "trigger" and m_key.trigger_end_mode == "hold_frame":
+            if m_key.trigger_hold_frame >= branch_count:
+                raise ValueError(
+                    "Dynamic mod timeline node '" + time_node.name
+                    + "': trigger hold frame " + str(m_key.trigger_hold_frame)
+                    + " is out of range (expected 0.." + str(branch_count - 1) + ")"
+                )
+        m_key.validate_timeline()
 
         # Set the comment field
         m_key.comment = getattr(time_node, 'comment', '')
@@ -978,10 +1004,36 @@ class BluePrintModel:
                     "Dynamic mod timeline nodes sharing alias '" + m_key.key_name
                     + "' must use the same FPS"
                 )
-            # One alias owns one runtime switch. Conflicting node settings
-            # must not make the chosen hotkey depend on traversal order.
-            if (existing_key.toggle_key, existing_key.start_enabled, existing_key.playback_mode) != (m_key.toggle_key, m_key.start_enabled, m_key.playback_mode):
-                raise ValueError("Dynamic mod timeline nodes sharing alias '" + m_key.key_name + "' must use the same playback mode, animation toggle key and start state")
+            # One alias owns one runtime switch and one end-hold behavior.
+            # Conflicting settings must never depend on traversal order.
+            if (
+                existing_key.toggle_key,
+                existing_key.start_enabled,
+                existing_key.playback_mode,
+                existing_key.trigger_end_mode,
+                existing_key.trigger_hold_frame,
+            ) != (
+                m_key.toggle_key,
+                m_key.start_enabled,
+                m_key.playback_mode,
+                m_key.trigger_end_mode,
+                m_key.trigger_hold_frame,
+            ):
+                raise ValueError(
+                    "Dynamic mod timeline nodes sharing alias '" + m_key.key_name
+                    + "' must use the same playback mode, animation toggle key, start state and trigger hold settings"
+                )
+            # Per-frame durations must agree across every state of a shared
+            # alias so traversal order can never change segment timing.
+            existing_durations = existing_key.effective_frame_durations()
+            new_durations = m_key.effective_frame_durations()
+            if len(existing_durations) != len(new_durations) or any(
+                abs(a - b) > 1e-6 for a, b in zip(existing_durations, new_durations)
+            ):
+                raise ValueError(
+                    "Dynamic mod timeline nodes sharing alias '" + m_key.key_name
+                    + "' must use matching frame segment lengths"
+                )
             m_key = existing_key
 
         # Tag only draw calls reached through this position node. A shared

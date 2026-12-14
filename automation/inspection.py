@@ -164,7 +164,7 @@ def property_values(owner, depth=0, custom_only=False):
     return result
 
 
-def property_schema(prop):
+def property_schema(prop, expand_collection=True):
     """Expose exact RNA constraints for typed edits and operator arguments."""
     result = {"identifier": prop.identifier, "type": prop.type,
               "description": prop.description, "readonly": prop.is_readonly,
@@ -180,6 +180,17 @@ def property_schema(prop):
         result["maximum"] = prop.hard_max
     if prop.type in {"POINTER", "COLLECTION"}:
         result["value_type"] = prop.fixed_type.identifier
+        # Expand one level of PropertyGroup item fields so AI clients can see
+        # structured row schemas (for example frame_segments and weights) directly
+        # from rna.describe without guessing field names or limits.
+        if prop.type == "COLLECTION" and expand_collection:
+            base_struct = getattr(prop.fixed_type, "base", None)
+            if getattr(base_struct, "identifier", "") == "PropertyGroup":
+                result["item_properties"] = [
+                    property_schema(child, expand_collection=False)
+                    for child in prop.fixed_type.properties
+                    if child.identifier != "rna_type" and not (child.identifier == "name" and child.is_readonly)
+                ]
     return result
 
 
@@ -304,6 +315,7 @@ def require_tree(name):
 
 def blueprint_inspect(params):
     """Expose graph identities and exact socket identifiers, not editor captions."""
+    from ..blueprint.blueprint_time_ui import DYNAMIC_MOD_NODE_IDNAMES, get_node_timeline_summary
     tree = require_tree(params["tree"])
     nodes = sorted(tree.nodes, key=lambda node: node.name)
     offset, limit = params.get("offset", 0), params.get("limit", 50)
@@ -314,10 +326,15 @@ def blueprint_inspect(params):
         sockets = lambda values: [{"index": index, "identifier": socket.identifier,
                                    "name": socket.name, "type": socket.bl_idname,
                                    "linked": socket.is_linked} for index, socket in enumerate(values)]
-        result.append({"name": node.name, "type": node.bl_idname, "label": node.label,
-                       "location": list(node.location), "parent": node.parent.name if node.parent else None,
-                       "properties": property_values(node, custom_only=True),
-                       "inputs": sockets(node.inputs), "outputs": sockets(node.outputs)})
+        entry = {"name": node.name, "type": node.bl_idname, "label": node.label,
+                 "location": list(node.location), "parent": node.parent.name if node.parent else None,
+                 "properties": property_values(node, custom_only=True),
+                 "inputs": sockets(node.inputs), "outputs": sockets(node.outputs)}
+        # Dynamic mod nodes expose a computed timing summary so AI agents can
+        # read total duration, compressed runs and hold-frame targets directly.
+        if node.bl_idname in DYNAMIC_MOD_NODE_IDNAMES:
+            entry["timeline"] = get_node_timeline_summary(node)
+        result.append(entry)
     from .revisions import blueprint_revision
     return {"tree": tree.name, "revision": blueprint_revision(tree), "total_nodes": len(nodes), "nodes": result,
             "next_offset": end if end < len(nodes) else None,

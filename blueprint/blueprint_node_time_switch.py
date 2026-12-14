@@ -27,6 +27,18 @@ import bpy
 
 from ..i18n.i18n import I18nOperator, tr, translatable
 from .blueprint_node_base import MIMINodeBase
+from .blueprint_time_ui import (
+    MIMIAnimationSegmentItem,
+    clear_node_frame_segments,
+    draw_frame_segments_box,
+    draw_trigger_end_controls,
+    get_node_frame_length,
+    get_node_timeline_summary,
+    set_node_frame_length,
+    set_node_frame_segment,
+    trigger_end_mode_items,
+    trim_node_frame_segments,
+)
 
 
 def time_switch_owner_key(time_node):
@@ -49,10 +61,13 @@ class MMT_OT_TimeSwitch_AddSocket(I18nOperator):
     bl_label = "Add Socket"
     bl_options = {'REGISTER', 'UNDO'}
 
+    tree_name: bpy.props.StringProperty(default="") # type: ignore
     node_name: bpy.props.StringProperty() # type: ignore
 
     def execute(self, context):
-        tree = getattr(context.space_data, "edit_tree", None) or getattr(context.space_data, "node_tree", None)
+        tree = bpy.data.node_groups.get(self.tree_name) if self.tree_name else None
+        if tree is None:
+            tree = getattr(context.space_data, "edit_tree", None) or getattr(context.space_data, "node_tree", None)
         if not tree:
             return {'CANCELLED'}
         node = tree.nodes.get(self.node_name)
@@ -67,15 +82,20 @@ class MMT_OT_TimeSwitch_RemoveSocket(I18nOperator):
     bl_label = "Remove Socket"
     bl_options = {'REGISTER', 'UNDO'}
 
+    tree_name: bpy.props.StringProperty(default="") # type: ignore
     node_name: bpy.props.StringProperty() # type: ignore
 
     def execute(self, context):
-        tree = getattr(context.space_data, "edit_tree", None) or getattr(context.space_data, "node_tree", None)
+        tree = bpy.data.node_groups.get(self.tree_name) if self.tree_name else None
+        if tree is None:
+            tree = getattr(context.space_data, "edit_tree", None) or getattr(context.space_data, "node_tree", None)
         if not tree:
             return {'CANCELLED'}
         node = tree.nodes.get(self.node_name)
         if node and len(node.inputs) > 0:
             node.inputs.remove(node.inputs[-1])
+            # Keep trailing frame segments valid when the last frame is removed.
+            trim_node_frame_segments(node)
         return {'FINISHED'}
 
 
@@ -168,6 +188,31 @@ class MIMINode_TimeSwitch(MIMINodeBase):
         description=tr("Initial animation state on load or reload; only used when a toggle key is set."),
         default=True,
     ) # type: ignore
+    # One-shot trigger end behavior: reset to initial state, hold the last
+    # frame, or hold an explicit 0-based frame index until the next press.
+    trigger_end_mode: bpy.props.EnumProperty(
+        name=tr("After Playback"),
+        description=tr("What happens after a one-shot Key Trigger animation finishes playing"),
+        items=trigger_end_mode_items(),
+        default="RESET",
+    ) # type: ignore
+    trigger_hold_frame: bpy.props.IntProperty(
+        name=tr("Hold Frame"),
+        description=tr("0-based frame index to stay on after one-shot playback finishes when After Playback is Hold Specific Frame"),
+        default=0,
+        min=0,
+    ) # type: ignore
+    # Per-segment frame lengths (single source of truth shared by UI and AI).
+    show_frame_segments: bpy.props.BoolProperty(
+        name=tr("Show Frame Segments"),
+        description=tr("Expand or collapse the per-segment frame length editor"),
+        default=False,
+    ) # type: ignore
+    frame_segments: bpy.props.CollectionProperty(
+        type=MIMIAnimationSegmentItem,
+        name=tr("Frame Segments"),
+        description=tr("Inclusive 0-based frame ranges with custom per-frame lengths in base frames"),
+    ) # type: ignore
     comment: bpy.props.StringProperty(
         name=tr("Comment"),
         description=tr("Comment text; written into the config table as comments"),
@@ -191,6 +236,22 @@ class MIMINode_TimeSwitch(MIMINodeBase):
         update=update_cross_ib_host,
     ) # type: ignore
 
+    # Programmatic helpers for scripts and AI tools operating on live nodes.
+    def get_frame_length(self, frame_index: int) -> float:
+        return get_node_frame_length(self, frame_index)
+
+    def set_frame_length(self, frame_index: int, frame_length: float):
+        set_node_frame_length(self, frame_index, frame_length)
+
+    def set_frame_segment(self, start_frame: int, end_frame: int, frame_length: float, label: str = ""):
+        set_node_frame_segment(self, start_frame, end_frame, frame_length, label)
+
+    def clear_frame_segments(self):
+        clear_node_frame_segments(self)
+
+    def get_timeline_summary(self) -> dict:
+        return get_node_timeline_summary(self)
+
     def init(self, context):
         # The default title is instance data, so bake in the active language.
         self.label = self.default_title()
@@ -202,29 +263,25 @@ class MIMINode_TimeSwitch(MIMINodeBase):
         self.color = (0.40, 0.44, 0.60)
 
     def draw_buttons(self, context, layout):
+        tree = self.id_data if getattr(self, "id_data", None) else None
+        tree_name = tree.name if tree else ""
         layout.prop(self, "playback_mode", text=tr("Playback Mode"))
         layout.prop(self, "fps", text=tr("FPS"))
         layout.prop(self, "time_alias", text=tr("Time Variable Alias"))
         layout.prop(self, "comment", text=tr("Comment"))
-        # In trigger mode the key IS the playback trigger, so the initial
-        # on/off state is meaningless and its widget stays disabled.
-        is_trigger = self.playback_mode == "TRIGGER"
-        # Disable the default-state widget when no runtime switch is generated.
-        layout.prop(self, "toggle_key", text=tr("Trigger Key") if is_trigger else tr("Animation Toggle Key"))
-        controls = layout.column()
-        controls.enabled = bool(self.toggle_key.strip()) and not is_trigger
-        controls.prop(self, "start_enabled", text=tr("Start Enabled"))
-        if self.toggle_key.strip():
-            if is_trigger:
-                layout.label(text=tr("Press: play once from frame 0"), icon='INFO')
-            else:
-                layout.label(text=tr("When off: show frame 0"), icon='INFO')
+        # Shared key, start-state, and one-shot end-hold controls.
+        draw_trigger_end_controls(self, layout, "draw")
+
+        # Collapsible per-segment frame length editor plus live total timing.
+        draw_frame_segments_box(self, layout)
 
         row = layout.row(align=True)
         op_add = row.operator("mimi.time_switch_add_socket", text=tr("Add"), icon='ADD')
+        op_add.tree_name = tree_name
         op_add.node_name = self.name
 
         op_rem = row.operator("mimi.time_switch_remove_socket", text=tr("Remove"), icon='REMOVE')
+        op_rem.tree_name = tree_name
         op_rem.node_name = self.name
 
         layout.separator()
@@ -236,8 +293,7 @@ class MIMINode_TimeSwitch(MIMINodeBase):
             icon='ARMATURE_DATA',
         )
         op_bake.node_name = self.name
-        tree = self.id_data if getattr(self, "id_data", None) else None
-        op_bake.tree_name = tree.name if tree else ""
+        op_bake.tree_name = tree_name
 
         # One host object replaces a separate pair for each frame object.
         layout.separator()

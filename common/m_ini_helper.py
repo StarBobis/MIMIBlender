@@ -1289,15 +1289,107 @@ class M_IniHelper:
         )
 
     @staticmethod
+    def append_timeline_frame_assignment(
+        section: M_IniSection,
+        m_key: M_Key,
+        target_var: str,
+        clock: str = "time",
+        indent: str = "",
+        wrap: bool = True,
+    ):
+        """Emit 3Dmigoto lines that compute the active frame index into target_var.
+
+        Uniform timelines compile to one expression (exact legacy output for
+        looping unit-length timelines). Variable-length timelines merge equal
+        adjacent frames into compact uniform-speed runs and clamp every local
+        step against float32 boundary rounding so frames never wrap backward.
+        """
+        compressed = m_key.compressed_duration_runs()
+        runs = compressed["runs"]
+        count = len(m_key.value_list)
+
+        # Fast path: every frame shares one constant length.
+        if len(runs) == 1:
+            if wrap:
+                # Preserves the exact legacy single-line modulo expression.
+                section.append(indent + target_var + " = " + m_key.timeline_expression(clock))
+                return
+            if count == 1:
+                section.append(indent + target_var + " = 0")
+                return
+            # One-shot play-through (0 <= clock < period): clamp instead of
+            # modulo so float32 rounding at the final ULP stays on the last
+            # frame rather than flickering back to frame 0 for one draw.
+            step = repr(runs[0]["step_seconds"])
+            section.append(indent + target_var + " = " + clock + " // " + step)
+            section.append(indent + "if " + target_var + " < 0")
+            section.append(indent + "  " + target_var + " = 0")
+            section.append(indent + "elif " + target_var + " >= " + str(count))
+            section.append(indent + "  " + target_var + " = " + str(count - 1))
+            section.append(indent + "endif")
+            return
+
+        # Piecewise path: multiple segments with distinct frame lengths.
+        control = m_key.animation_control_name()
+        if wrap:
+            phase_var = control + "_phase"
+            total_period = repr(compressed["total_seconds"])
+            section.append(indent + "local " + phase_var)
+            section.append(indent + phase_var + " = " + clock + " % " + total_period)
+        else:
+            # Trigger mode already computed elapsed inside [0, total_period).
+            phase_var = clock
+
+        step_var = control + "_step"
+        if any(run["count"] > 1 for run in runs):
+            section.append(indent + "local " + step_var)
+
+        last_run_index = len(runs) - 1
+        for run_index, run in enumerate(runs):
+            if run_index == 0:
+                section.append(indent + "if " + phase_var + " < " + repr(run["end_seconds"]))
+            elif run_index < last_run_index:
+                section.append(indent + "elif " + phase_var + " < " + repr(run["end_seconds"]))
+            else:
+                # The final else branch guarantees total coverage even if
+                # float32 arithmetic reaches or slightly exceeds total_period.
+                section.append(indent + "else")
+
+            start_frame = run["start_frame"]
+            run_count = run["count"]
+            if run_count == 1:
+                # Single-frame segment needs no division or clamp at all.
+                section.append(indent + "  " + target_var + " = " + str(start_frame))
+            else:
+                step = repr(run["step_seconds"])
+                if run_index == 0:
+                    local_time = phase_var
+                else:
+                    local_time = "(" + phase_var + " - " + repr(run["start_seconds"]) + ")"
+                section.append(indent + "  " + step_var + " = " + local_time + " // " + step)
+                section.append(indent + "  if " + step_var + " < 0")
+                section.append(indent + "    " + step_var + " = 0")
+                section.append(indent + "  elif " + step_var + " >= " + str(run_count))
+                section.append(indent + "    " + step_var + " = " + str(run_count - 1))
+                section.append(indent + "  endif")
+                if start_frame == 0:
+                    section.append(indent + "  " + target_var + " = " + step_var)
+                else:
+                    section.append(indent + "  " + target_var + " = " + str(start_frame) + " + " + step_var)
+        section.append(indent + "endif")
+
+    @staticmethod
     def add_time_animation_sections(ini_builder, present_section, m_key):
         """Emit one timeline, optionally controlled by a keyboard switch.
 
-        Untoggled nodes retain their exact legacy Present expression. Toggled
-        nodes update after input events, before Position copies/shape compute.
-        A rising enable edge captures a new epoch, so each activation starts
-        at frame zero rather than resuming an invisible wall-clock phase.
+        Untoggled nodes retain their exact legacy Present expression for
+        uniform unit-length timelines, or emit compact segmented mapping when
+        custom frame lengths are configured. Toggled nodes update after input
+        events, before Position copies/shape compute. A rising enable edge
+        captures a new epoch, so each activation starts at frame zero rather
+        than resuming an invisible wall-clock phase.
         """
-        expression = m_key.timeline_expression()
+        m_key.validate_timeline()
         is_shape = m_key.key_type == "time_shapekey"
         if m_key.playback_mode == "trigger":
             M_IniHelper.add_trigger_animation_sections(ini_builder, present_section, m_key)
@@ -1306,7 +1398,9 @@ class M_IniHelper:
             if is_shape:
                 M_IniHelper.append_time_shapekey_weight_lines(present_section, m_key)
             else:
-                present_section.append(m_key.key_name + " = " + expression)
+                M_IniHelper.append_timeline_frame_assignment(
+                    present_section, m_key, m_key.key_name, clock="time", indent="", wrap=True
+                )
             return
 
         control = m_key.animation_control_name()
@@ -1342,9 +1436,11 @@ class M_IniHelper:
         commands.append("  endif")
         clock = "(time - " + epoch + ")"
         if is_shape:
-            M_IniHelper.append_time_shapekey_weight_lines(commands, m_key, "  ", clock)
+            M_IniHelper.append_time_shapekey_weight_lines(commands, m_key, "  ", clock, wrap=True)
         else:
-            commands.append("  " + m_key.key_name + " = " + m_key.timeline_expression(clock))
+            M_IniHelper.append_timeline_frame_assignment(
+                commands, m_key, m_key.key_name, clock=clock, indent="  ", wrap=True
+            )
         commands.append("else")
         # Draw switching selects branch zero. Shape switching removes only
         # this shape's influence. Position uses an additional enable condition
@@ -1367,11 +1463,10 @@ class M_IniHelper:
           Override::Activate every key-down, which runs that command list
           (Override.cpp RunCommandList) -- no toggle state, so every press
           captures a fresh epoch and restarts playback at frame zero.
-        - The post-Present command list then maps elapsed time since the
-          epoch to the frame expression while the play-through is inside
-          the timeline period; past the period it resets the variable to
-          zero and disarms the playing flag, so the timeline never wraps
-          into a second loop and the next press starts clean.
+        - Playing state values:
+            0 = idle / never triggered (or finished in Reset mode)
+            1 = actively playing from frame 0
+            2 = finished and holding a chosen end frame (Hold Last / Hold Frame)
         """
         control = m_key.animation_control_name()
         playing = control + "_playing"
@@ -1381,8 +1476,13 @@ class M_IniHelper:
         trigger_command_name = "CommandListMimiAnimationTrigger_" + suffix
         command_name = "CommandListMimiAnimation_" + suffix
         is_shape = m_key.key_type == "time_shapekey"
-        # Precompute the period literal: frame_count / fps seconds.
-        period = repr(len(m_key.value_list) / m_key.fps)
+        # Precompute the exact total play-through duration across all segments.
+        period = repr(m_key.total_period_seconds())
+        hold_frame = m_key.resolved_trigger_hold_frame()
+        if hold_frame is not None:
+            hold_literal = repr(float(m_key.weight_list[hold_frame])) if is_shape else str(hold_frame)
+        else:
+            hold_literal = "0"
 
         constants = M_IniSection(M_SectionType.Constants)
         # Runtime-only state (plain "global", never persisted): a reload
@@ -1413,29 +1513,46 @@ class M_IniHelper:
         commands.append("  " + elapsed + " = time - " + epoch)
         commands.append("  if " + elapsed + " < " + period)
         if is_shape:
-            M_IniHelper.append_time_shapekey_weight_lines(commands, m_key, "    ", elapsed)
+            M_IniHelper.append_time_shapekey_weight_lines(commands, m_key, "    ", elapsed, wrap=False)
         else:
-            commands.append("    " + m_key.key_name + " = " + m_key.timeline_expression(elapsed))
+            M_IniHelper.append_timeline_frame_assignment(
+                commands, m_key, m_key.key_name, clock=elapsed, indent="    ", wrap=False
+            )
         commands.append("  else")
-        # The play-through ended: return to frame zero and disarm, so the
-        # timeline never wraps and the next press starts a fresh one.
-        commands.append("    " + m_key.key_name + " = 0")
-        commands.append("    " + playing + " = 0")
+        if hold_frame is not None:
+            # Stay on the chosen end frame (state 2) until the key is pressed
+            # again; never wrap back to frame zero or reset to initial state.
+            commands.append("    " + m_key.key_name + " = " + hold_literal)
+            commands.append("    " + playing + " = 2")
+        else:
+            # Reset mode: return to initial idle state and disarm cleanly.
+            commands.append("    " + m_key.key_name + " = 0")
+            commands.append("    " + playing + " = 0")
         commands.append("  endif")
+        if hold_frame is not None:
+            commands.append("elif " + playing + " == 2")
+            # Keep holding the finished frame while waiting for the next press.
+            commands.append("  " + m_key.key_name + " = " + hold_literal)
         commands.append("else")
-        # Disarmed (never triggered, finished or reloaded): hold frame zero.
+        # Disarmed (never triggered, reloaded, or finished in Reset mode).
         commands.append("  " + m_key.key_name + " = 0")
         commands.append("endif")
         ini_builder.append_section(commands)
         present_section.append("post run = " + command_name)
 
     @staticmethod
-    def append_time_shapekey_weight_lines(section: M_IniSection, m_key: M_Key, indent: str = "", clock: str = "time"):
+    def append_time_shapekey_weight_lines(
+        section: M_IniSection,
+        m_key: M_Key,
+        indent: str = "",
+        clock: str = "time",
+        wrap: bool = True,
+    ):
         '''Append the wall-clock weight timeline of a Time Shape Key variable.
 
         Emits a local frame counter recomputed from 3Dmigoto's built-in
-        "time" operand and an if/elif chain mapping the frame index to the
-        per-frame weight:
+        "time" operand (supporting both uniform and segmented frame lengths)
+        and an if/elif chain mapping the frame index to the per-frame weight:
 
             local $shapekey1_frame
             $shapekey1_frame = ((time % (step * count)) // step) % count
@@ -1453,9 +1570,11 @@ class M_IniHelper:
         frame_var_name = m_key.key_name + "_frame"
         # Validate before emitting any lines: malformed weights must not
         # silently fall back to zero or leave a stale weight active.
-        expression = m_key.timeline_expression(clock)
+        m_key.validate_timeline()
         section.append(indent + "local " + frame_var_name)
-        section.append(indent + frame_var_name + " = " + expression)
+        M_IniHelper.append_timeline_frame_assignment(
+            section, m_key, frame_var_name, clock=clock, indent=indent, wrap=wrap
+        )
         for index, frame_value in enumerate(m_key.value_list):
             keyword = "if" if index == 0 else "elif"
             weight = m_key.weight_list[index] if index < len(m_key.weight_list) else 0.0
