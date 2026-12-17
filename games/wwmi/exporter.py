@@ -829,11 +829,17 @@ class Exporter:
         # Collect the component commands before writing geometry, but keep the
         # texture sections at their usual position in the consolidated INI.
         texture_builder = M_IniBuilder()
+        global_texture_builder = M_IniBuilder()
         global_hash_rows = getattr(self.blueprint_model, "global_hash_texture_binding_list", [])
-        filter_bindings = M_IniHelper.generate_hash_style_texture_ini(
+        filter_bindings = dict(M_IniHelper.generate_hash_style_texture_ini(
             ini_builder=texture_builder, drawib_drawibmodel_dict=self.drawib_drawibmodel_dict,
             global_hash_texture_binding_list=global_hash_rows, guard_with_object_detected=True,
-            use_component_filters=True)
+            use_component_filters=True) or {})
+        global_filter_bindings = M_IniHelper.generate_hash_style_global_texture_ini(
+            ini_builder=global_texture_builder, global_hash_texture_binding_list=global_hash_rows,
+            drawib_drawibmodel_dict=self.drawib_drawibmodel_dict, use_component_filters=True) or {}
+        for scope, lines in global_filter_bindings.items():
+            filter_bindings.setdefault(scope, []).extend(lines)
         for draw_ib, draw_ib_model in self.drawib_drawibmodel_dict.items():
             self.add_constants_section(config_ini_builder, draw_ib_model, bool(filter_bindings))
             self.add_present_section(ini_builder=config_ini_builder, draw_ib_model=draw_ib_model)
@@ -873,9 +879,8 @@ class Exporter:
             config_ini_builder.append_section(section)
         M_IniHelper.generate_shared_slot_style_texture_ini(
             ini_builder=config_ini_builder, drawib_drawibmodel_dict=self.drawib_drawibmodel_dict)
-        M_IniHelper.generate_hash_style_global_texture_ini(
-            ini_builder=config_ini_builder, global_hash_texture_binding_list=global_hash_rows,
-            drawib_drawibmodel_dict=self.drawib_drawibmodel_dict)
+        for section in global_texture_builder.ini_section_list:
+            config_ini_builder.append_section(section)
         M_IniHelper.generate_hash_style_object_texture_ini(
             ini_builder=config_ini_builder, drawib_drawibmodel_dict=self.drawib_drawibmodel_dict,
             global_hash_texture_binding_list=global_hash_rows)

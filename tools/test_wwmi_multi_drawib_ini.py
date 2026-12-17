@@ -572,6 +572,81 @@ class WWMIMultiDrawIBExportTests(unittest.TestCase):
                     self.assertNotIn("WWMIv1\\" + draw_ib, runtime_line, name)
                     self.assertNotIn("WWMIv1\\\\" + draw_ib, runtime_line, name)
 
+    def test_global_hash_replacement_emits_component_dhash_filters(self):
+        from contextlib import ExitStack
+        from MIMIBlender.common.global_config import GlobalConfig
+        from MIMIBlender.common.mimi_global_properties import MIMIGlobalProperties
+        from MIMIBlender.games.efmi import ExportEFMI
+        from MIMIBlender.workspace.texture_metadata_helper import TextureMetadataResolver
+
+        raw_mark = dict(MarkType="Hash", MarkName="DiffuseMap", MarkHash="abcdef12",
+                        MarkFileName="source.dds", MarkDHash="01ab456789abcdef", MarkFormat="BC7_UNORM_SRGB")
+        marks = TextureMetadataResolver.normalize_texture_markup_info_list([raw_mark])
+        models = {}
+        for name, offset, count in DRAW_IB_LIST[:2]:
+            model = make_draw_ib_model(name, offset, count)
+            draw = model.ordered_drawcall_model_list[0]
+            draw.get_drawindexed_instanced_str = lambda offsets: "drawindexedinstanced = 3, INSTANCE_COUNT, 0, 0, FIRST_INSTANCE"
+            submesh = SimpleNamespace(submesh_name=draw.get_submesh_name(), display_str=name,
+                                      drawcall_model_list=[draw], match_draw_ib=name,
+                                      match_first_index=offset, match_index_count=count * 3,
+                                      category_buffer_dict={}, d3d11_game_type=model.d3d11_game_type)
+            model.submesh_model_list = [submesh]
+            model.get_submesh_texture_markup_info_list = lambda part: marks if part.match_first_index == 0 else []
+            model.get_submesh_part_name = lambda part: part.submesh_name
+            model.get_submesh_unique_key = model.get_submesh_texture_override_suffix = lambda part: part.display_str
+            model.get_submesh_ib_resource_name = lambda part: "Resource_" + part.display_str + "_Index"
+            models[name] = model
+
+        (ROOT / "tmp").mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=ROOT / "tmp") as tmp, ExitStack() as stack:
+            folder = Path(tmp)
+            custom_dds = folder / "custom_base.dds"
+            custom_dds.write_bytes(b"custom-replacement")
+            (folder / "source.dds").write_bytes(b"captured")
+            stack.enter_context(patch.object(GlobalConfig, "path_generate_mod_folder", return_value=tmp))
+            stack.enter_context(patch.object(GlobalConfig, "get_generated_mod_name", return_value="testglobal"))
+            stack.enter_context(patch.object(wwmi_exporter.M_IniHelper, "_get_slot_texture_source_path",
+                                            side_effect=lambda model, part, mark: str(folder / mark.mark_filename)))
+            stack.enter_context(patch("MIMIBlender.common.m_ini_helper._exact_format_enabled", return_value=False))
+            global_rows = [{
+                "enabled": True,
+                "texture_hash": "abcdef12",
+                "source_type": "FILE",
+                "file_path": str(custom_dds),
+                "mark_source_file_path": str(folder / "source.dds"),
+                "mark_name": "DiffuseMap",
+                "node_label": "Global Hash Texture Replacement",
+            }]
+            blueprint = SimpleNamespace(keyname_mkey_dict={}, global_hash_texture_binding_list=global_rows)
+            for mode in ("MERGED", "EFMI"):
+                with self.subTest(mode=mode), patch.object(MIMIGlobalProperties, "import_merged_vgmap", return_value=mode):
+                    if mode == "EFMI":
+                        exporter = ExportEFMI.__new__(ExportEFMI)
+                        exporter.blueprint_model = blueprint
+                        exporter.drawib_model_list = list(models.values())
+                        exporter.submesh_model_list = [model.submesh_model_list[0] for model in models.values()]
+                        exporter.generate_ini_file()
+                    else:
+                        exporter = wwmi_exporter.Exporter.__new__(wwmi_exporter.Exporter)
+                        exporter.blueprint_model = blueprint
+                        exporter.drawib_drawibmodel_dict = models
+                        exporter.generate_unreal_vs_config_ini()
+                    text = (folder / "testglobal.ini").read_text(encoding="utf-8-sig")
+                    self.assertEqual(text.count("[FilterTexture_abcdef12]\n"), 1)
+                    self.assertIn("match_dhash = 01ab456789abcdef", text)
+                    self.assertIn("match_format = BC7_UNORM_SRGB", text)
+                    self.assertIn("[TextureOverride_Texture_abcdef12]", text)
+                    self.assertIn("this = ResourceHashGlobal_abcdef12", text)
+                    self.assertIn("ps-t[FilterTexture_abcdef12] = ref ResourceHashGlobal_abcdef12", text)
+                    if mode != "EFMI":
+                        self.assertIn("global $required_wwmi_version = 1.22", text)
+                    component = next(block for block in re.split(r"^\[", text, flags=re.M) if "run = SnapshotInitialTextures" in block)
+                    calls = ["SnapshotInitialTextures", "OverrideTextures" if mode == "EFMI" else "CommandListTriggerResourceOverrides",
+                             "ps-t[FilterTexture_abcdef12] = ref ResourceHashGlobal_abcdef12", "drawindexed", "RestoreInitialTextures"]
+                    positions = [component.index(call) for call in calls]
+                    self.assertEqual(positions, sorted(positions))
+
     def test_required_version_is_the_tested_runtime(self):
         for name, text in self.files.items():
             self.assertIn(

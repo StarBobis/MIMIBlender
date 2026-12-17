@@ -353,6 +353,7 @@ class M_IniHelper:
         global_hash_texture_binding_list: list | None,
         drawib_drawibmodel_dict: dict | None = None,
         preflight_only: bool = False,
+        use_component_filters: bool = False,
     ):
         '''Emit one hash override section per hash, global replacement first.
 
@@ -528,7 +529,7 @@ class M_IniHelper:
                 )
 
         if not resolved_rows:
-            return
+            return {}
 
         # Global replacements share the Textures folder with every DrawIB
         # binding, so their generated names join the same duplicate check.
@@ -568,7 +569,7 @@ class M_IniHelper:
             # Blueprint construction validates the whole export before writers
             # create any output. The normal pass repeats this against live files.
             if preflight_only:
-                return
+                return {}
             output_folder = GlobalConfig.path_generatemod_texture_folder(draw_ib="global")
             os.makedirs(output_folder, exist_ok=True)
             for row in resolved_rows:
@@ -586,6 +587,19 @@ class M_IniHelper:
         # Keep resource declarations before all hash overrides. One section per
         # hash carries the global default plus every object scoped override.
         switch_entry_dict = cls._collect_hash_switch_entry_dict(drawib_drawibmodel_dict)
+        global_filters = {}
+        if use_component_filters and drawib_drawibmodel_dict:
+            active_global_hashes = {
+                str(row["texture_hash"] or "").strip().lower()
+                for row in resolved_rows
+                if not row.get("restore_original", False)
+            }
+            global_filters = cls._collect_component_texture_filters(
+                drawib_drawibmodel_dict,
+                managed_hashes=set(),
+                only_hashes=active_global_hashes,
+            )
+        filter_bindings = {}
         resource_section = M_IniSection(M_SectionType.ResourceTexture)
         override_section = M_IniSection(M_SectionType.TextureOverrideTexture)
         for row in resolved_rows:
@@ -607,6 +621,23 @@ class M_IniHelper:
                     + " uses a global replacement and an object binding without a switch state;"
                     + " connect the object through a Switch Key node, or remove the global replacement for that hash."
                 )
+            if texture_hash in global_filters:
+                # Emit a dHash/format texture filter alongside the hash override so
+                # streamed-mip / runtime-hash-drifting textures still match inside
+                # WWMI / EFMI component draws instead of falling back to stock art.
+                fmt, dhash, scopes = global_filters[texture_hash]
+                filter_name = "FilterTexture_" + texture_hash
+                override_section.append("[" + filter_name + "]")
+                override_section.append("match_format = " + fmt)
+                override_section.append("match_dhash = " + dhash)
+                override_section.new_line()
+                for scope in scopes:
+                    scope_lines = filter_bindings.setdefault(scope, [])
+                    scope_lines.append("ps-t[" + filter_name + "] = ref " + resource_name)
+                    for condition_str in condition_order:
+                        scope_lines.append("if " + condition_str)
+                        scope_lines.append("  ps-t[" + filter_name + "] = ref " + resource_by_condition[condition_str])
+                        scope_lines.append("endif")
             override_section.append("[TextureOverride_Texture_" + texture_hash + "]")
             override_section.append("hash = " + texture_hash)
             override_section.append("match_priority = 0")
@@ -621,6 +652,7 @@ class M_IniHelper:
 
         ini_builder.append_section(resource_section)
         ini_builder.append_section(override_section)
+        return filter_bindings
 
     @classmethod
     def generate_hash_style_object_texture_ini(
@@ -678,7 +710,7 @@ class M_IniHelper:
             ini_builder.append_section(switch_section)
 
     @staticmethod
-    def _collect_component_texture_filters(models, managed_hashes):
+    def _collect_component_texture_filters(models, managed_hashes, only_hashes=None):
         """Find unambiguous dHash filters and every component that requested each."""
         identities = {}
         scopes = {}
@@ -709,7 +741,11 @@ class M_IniHelper:
                     scopes.setdefault(key, set()).add((draw_ib, submesh.submesh_name))
         # A legacy mark of the same hash also makes the broad override necessary.
         # Never output both mechanisms for the same source hash.
-        return {key: (*identity, scopes[key]) for key, identity in identities.items() if key not in ambiguous}
+        return {
+            key: (*identity, scopes[key])
+            for key, identity in identities.items()
+            if key not in ambiguous and (only_hashes is None or key in only_hashes)
+        }
 
     @classmethod
     def generate_hash_style_texture_ini(
