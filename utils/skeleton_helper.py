@@ -283,17 +283,21 @@ class SkeletonHelper:
                 distance = (heads[child_index] - heads[index]).length
                 if distance > COINCIDENT_DISTANCE:
                     distances.append(distance)
-            geometric = min(distances) if distances else 0.0
+            nearest = min(distances) if distances else 0.0
+            farthest = max(distances) if distances else 0.0
             explicit = float(bone.get("Length", 0) or 0)
 
-            if geometric > COINCIDENT_DISTANCE and explicit > COINCIDENT_DISTANCE:
-                # Accept the pack's value only when it describes the same
-                # physical scale as the actual child distance.
-                smallest = geometric / LENGTH_TOLERANCE
-                largest = geometric * LENGTH_TOLERANCE
-                lengths[index] = explicit if smallest <= explicit <= largest else geometric
-            elif geometric > COINCIDENT_DISTANCE:
-                lengths[index] = geometric
+            if nearest > COINCIDENT_DISTANCE and explicit > COINCIDENT_DISTANCE:
+                # Accept the pack's value when it sits within LENGTH_TOLERANCE
+                # of the bone's actual child span [nearest, farthest]. Using
+                # `nearest` alone as the upper bound collapsed a 20 cm upper
+                # arm or forearm onto a sub-millimetre twist helper or a 1 cm
+                # sleeve attachment.
+                smallest = nearest / LENGTH_TOLERANCE
+                largest = farthest * LENGTH_TOLERANCE
+                lengths[index] = explicit if smallest <= explicit <= largest else nearest
+            elif nearest > COINCIDENT_DISTANCE:
+                lengths[index] = nearest
             elif explicit > COINCIDENT_DISTANCE:
                 # A leaf has no geometry to compare against, so its explicit
                 # length is the only information available.

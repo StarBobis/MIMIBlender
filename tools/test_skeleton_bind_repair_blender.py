@@ -170,6 +170,19 @@ class BoneLengthTests(unittest.TestCase):
         # 0.2 is within the accepted band around 0.4, so the pack value wins.
         self.assertAlmostEqual(lengths[0], 0.2, places=5)
 
+    def test_near_helper_child_does_not_collapse_limb_length(self):
+        # A real game limb (e.g. GIMI UpperArm/Forearm) often parents both a
+        # sub-millimetre twist/sleeve helper and the anatomical next joint.
+        # The explicit limb length must stay intact instead of collapsing to the
+        # nearest helper distance.
+        bones = [
+            {"Name": "UpperArm", "Parent": -1, "Rest": rest_matrix(z=1.40), "Length": 0.22},
+            {"Name": "UpperArmTwist", "Parent": 0, "Rest": rest_matrix(z=1.3994), "Length": 0.04},
+            {"Name": "Forearm", "Parent": 0, "Rest": rest_matrix(z=1.18), "Length": 0.24},
+        ]
+        lengths = SkeletonHelper._bone_lengths(bones)
+        self.assertAlmostEqual(lengths[0], 0.22, places=5)
+
     def test_leaf_keeps_its_explicit_length(self):
         bones = [{"Name": "Leaf", "Parent": -1, "Rest": rest_matrix(), "Length": 0.075}]
         lengths = SkeletonHelper._bone_lengths(bones)
