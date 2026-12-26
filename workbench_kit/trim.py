@@ -117,7 +117,11 @@ def body_faces(obj, rig, head, profile, *, defer_neck_cut=False):
         # A body shell that crosses the rim is eligible only if it has a clear
         # head-weighted section and a body section below it. Keep ambiguous
         # objects untouched by failing the whole operation before editing.
-        if influence.max() < .5 or len(edge_region) == len(region):
+        # Non-head-weighted clothing collars rising above the cut plane stay intact with the body.
+        if influence.max() < .5:
+            continue
+        # Guard against disconnected head-weighted floating islands wholly above the cut plane.
+        if len(edge_region) == len(region):
             raise ValueError(f'Cannot assign geometry above the neckline on {obj.name} to the head or body')
         # Guard boundary conditions and branch according to measured scene state.
         if np.max(np.linalg.norm(centers[edge_region, :2] - center[:2], axis=1)) > span * 2.15:

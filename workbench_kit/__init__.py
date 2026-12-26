@@ -70,8 +70,8 @@ KIT_TOOLS = (
     {
         "module": "MIMIBlender.workbench_kit.weights",
         "function": "repair_numeric_weights",
-        "purpose": "Map replacement vertex groups onto the reference numeric bone palette and normalize to 4 or 8 influences.",
-        "signature": "repair_numeric_weights(target, reference, label='mod', baked_snapshot=None, joined_snapshot=None)",
+        "purpose": "Map replacement vertex groups onto single or multi-component reference numeric bone palettes via 3-stage hybrid semantic + constrained surface solver.",
+        "signature": "repair_numeric_weights(target, reference, label='mod', baked_snapshot=None, joined_snapshot=None, source_rig=None, max_transfer_radius=None)",
     },
     # Coincident seam matching and tangent-preserving vertex welding before export.
     {
@@ -115,6 +115,8 @@ def read_ai_guide():
 _EXPORTS = {
     # Pose alignment and safe rollback helpers.
     "align_to_reference": ("alignment", "align_to_reference"),
+    "capture_alignment_backup": ("alignment", "capture_alignment_backup"),
+    "fit_rig_to_rig": ("alignment", "fit_rig_to_rig"),
     "revert_alignment": ("alignment", "revert_alignment"),
     # Editable reference landmark marker helpers.
     "edit_landmarks": ("landmarks", "edit_landmarks"),

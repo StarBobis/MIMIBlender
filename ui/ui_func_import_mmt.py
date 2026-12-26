@@ -566,6 +566,7 @@ def ImprotFromWorkSpaceFull(self, context):
     # its SubmeshJson, so the one-click import binds each DrawIB to its own rig.
     drawib_imported_objects = {}
     drawib_skeletons = {}
+    drawib_component_palettes = {}
 
     for lod_name in sorted(ws_model.lod_components.keys()):
         # Create a blue sub-collection per LOD, linked under the workspace collection
@@ -622,10 +623,20 @@ def ImprotFromWorkSpaceFull(self, context):
                             all_submesh_display_names.append(display_name)
                             successful_import_count += 1
                             drawib_imported_objects.setdefault(draw_ib, []).append(imported_obj)
-                            if draw_ib not in drawib_skeletons:
-                                skeleton_block = _read_embedded_skeleton(json_file_path)
-                                if skeleton_block:
-                                    drawib_skeletons[draw_ib] = skeleton_block
+                            skeleton_block = _read_embedded_skeleton(json_file_path)
+                            if skeleton_block:
+                                existing_block = drawib_skeletons.get(draw_ib)
+                                if existing_block is None or (
+                                    not existing_block.get("MergedBoneMap") and skeleton_block.get("MergedBoneMap")
+                                ):
+                                    drawib_skeletons[draw_ib] = dict(skeleton_block)
+                                comp_bone_map = skeleton_block.get("BoneMap")
+                                if isinstance(comp_bone_map, dict) and comp_bone_map:
+                                    drawib_component_palettes.setdefault(draw_ib, []).append({
+                                        "ComponentIndex": int(comp_index),
+                                        "Alias": display_name,
+                                        "BoneMap": dict(comp_bone_map),
+                                    })
 
                         foldername_gametypename_dict[new_submesh_name] = gametype_name
                         oldfoldername_jsonpath_dict[old_folder_name] = json_file_path
@@ -639,6 +650,14 @@ def ImprotFromWorkSpaceFull(self, context):
     if successful_import_count == 0:
         self.report({'ERROR'}, tr("No models were successfully imported from the current workspace; blueprint generation was skipped."))
         return
+
+    # Preserve per-component local palettes when importing in PER_COMPONENT mode
+    # so multi-component WWMI workspaces do not bind Component 1..N onto Component 0's local palette.
+    if not MIMIGlobalProperties.is_merged_mode():
+        for draw_ib, comp_entries in drawib_component_palettes.items():
+            block = drawib_skeletons.get(draw_ib)
+            if isinstance(block, dict) and len(comp_entries) > 1 and not block.get("Components"):
+                block["Components"] = comp_entries
 
     _auto_bind_workspace_skeleton(self, drawib_imported_objects, drawib_skeletons, workspace_collection)
 

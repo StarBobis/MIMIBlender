@@ -138,6 +138,58 @@ def neck_bones(rig):
     return head, neck
 
 
+# Helper routine for loop plane normal.
+# Fits an oriented best-fit plane normal for an ordered or unordered 3D boundary loop via SVD.
+# Returns a unit 3D vector describing the opening orientation for neckline disambiguation.
+def _loop_plane_normal(rim, center):
+    # Subtract the loop centroid so singular vectors capture pure planar spread.
+    centered = rim - center
+    # Guard against degenerate collinear rings with fewer than three distinct points.
+    if len(centered) < 3:
+        return np.array([0.0, 0.0, 1.0], dtype=np.float64)
+    try:
+        # The smallest right singular vector gives the least-squares plane normal.
+        _, _, vh = np.linalg.svd(centered, full_matrices=False)
+        normal = np.asarray(vh[-1], dtype=np.float64)
+        norm = float(np.linalg.norm(normal))
+        if norm > 1e-8:
+            return normal / norm
+    except np.linalg.LinAlgError:
+        pass
+    return np.array([0.0, 0.0, 1.0], dtype=np.float64)
+
+
+# Helper routine for score neckline candidate.
+# Evaluates how closely an open boundary loop aligns with the anatomical Neck -> Head axis.
+# Combines radial axis proximity, plane normal parallelism, angular closure, and collar height.
+def _score_neckline_candidate(rim, center, gap, neck, head, neck_axis, span):
+    # Project the loop center onto the anatomical Neck -> Head axis.
+    rel = center - neck
+    axial_t = float(np.dot(rel, neck_axis))
+    radial_vec = rel - axial_t * neck_axis
+    radial_dist = float(np.linalg.norm(radial_vec))
+    # Score horizontal proximity to the neck axis so off-axis sleeve cuffs drop sharply.
+    axis_score = float(np.exp(-((radial_dist / max(span * 0.24, 1e-5)) ** 2)))
+    # Score parallelism between the loop plane normal and the neck axis.
+    loop_normal = _loop_plane_normal(rim, center)
+    parallel_score = float(abs(np.dot(loop_normal, neck_axis)))
+    # Score angular closure and cross-sectional aspect balance of the collar opening.
+    ptp_x = float(np.ptp(rim[:, 0]))
+    ptp_y = float(np.ptp(rim[:, 1]))
+    aspect = min(ptp_x, ptp_y) / max(ptp_x, ptp_y, 1e-6)
+    closure_score = 0.65 * max(0.0, 1.0 - float(gap) / 1.05) + 0.35 * aspect
+    # Score axial position relative to the anatomical neck segment [0.15 * span, 0.95 * span].
+    ideal_t = 0.50 * span
+    height_score = float(np.exp(-(((axial_t - ideal_t) / max(span * 0.45, 1e-5)) ** 2)))
+    total_score = (
+        0.42 * axis_score
+        + 0.24 * parallel_score
+        + 0.20 * closure_score
+        + 0.14 * height_score
+    )
+    return total_score, radial_dist
+
+
 # Helper routine for neckline.
 # Keeps geometry, rig, or weight data consistent without requiring external workflow state.
 # Callers may invoke this directly or replace it with custom bmesh/bpy logic when needed.
@@ -145,24 +197,47 @@ def neckline(references, head, neck):
     span = float(np.linalg.norm(head - neck))
     if span < 1e-5 or head[2] - neck[2] < span * .55:
         raise ValueError('The current model does not have a measurable upright neck')
-    candidates = []
+    neck_axis = (head - neck) / span
+    scored_candidates = []
     for ref in references:
         _, unique, welded, faces, _ = mesh_geometry(ref, span * .0001)
         for loop in aperture_loops([tuple(welded[list(face)]) for face in faces]):
             rim = unique[loop]
             center = rim.mean(axis=0)
-            if not neck[2] + .26 * span < center[2] < head[2] + .8 * span:
+            # Allow slightly lower open collars while still bounding the upper head region.
+            if not neck[2] - .15 * span < center[2] < head[2] + .85 * span:
                 continue
-            if np.linalg.norm(center[:2] - head[:2]) > .8 * span or np.ptp(rim[:, 0]) > 3.2 * span:
+            if np.linalg.norm(center[:2] - head[:2]) > 1.35 * span or np.ptp(rim[:, 0]) > 3.4 * span:
                 continue
             theta = np.arctan2(rim[:, 1] - center[1], rim[:, 0] - center[0])
             ordered = np.sort(theta)
             gap = max(np.diff(ordered, append=ordered[0] + 2 * np.pi))
-            if gap < .88 and np.ptp(rim[:, 0]) > .65 * span and np.ptp(rim[:, 1]) > .47 * span:
-                candidates.append((ref, rim, center, theta))
-    if len(candidates) != 1:
+            if gap < 1.02 and np.ptp(rim[:, 0]) > .55 * span and np.ptp(rim[:, 1]) > .42 * span:
+                score, radial_dist = _score_neckline_candidate(
+                    rim, center, gap, neck, head, neck_axis, span,
+                )
+                scored_candidates.append((score, radial_dist, ref, rim, center, theta))
+    if not scored_candidates:
         raise ValueError('The selected body DrawIB must expose one identifiable open neckline')
-    ref, rim, center, theta = candidates[0]
+    # Rank candidate loops by multi-dimensional neck-axis confidence descending.
+    scored_candidates.sort(key=lambda item: (-item[0], item[1]))
+    if len(scored_candidates) > 1:
+        best_score, best_radial = scored_candidates[0][:2]
+        second_score, second_radial = scored_candidates[1][:2]
+        # Reject only when two distinct openings around the neck axis remain genuinely ambiguous.
+        clearly_wins = (
+            best_score >= 0.52
+            and (
+                (best_score - second_score) >= 0.08
+                or best_radial <= second_radial * 0.55
+            )
+        )
+        if not clearly_wins:
+            raise ValueError(
+                f'Multiple ambiguous collar openings detected near neck axis '
+                f'(top scores: {best_score:.3f} vs {second_score:.3f})'
+            )
+    _, _, ref, rim, center, theta = scored_candidates[0]
     angles = np.linspace(-np.pi, np.pi, 96, endpoint=False)
     delta = np.abs(np.remainder(theta - angles[:, None] + np.pi, 2 * np.pi) - np.pi)
     # The game rim may turn back vertically along the collar. Use its lower

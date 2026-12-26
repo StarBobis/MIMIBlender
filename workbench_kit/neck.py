@@ -302,17 +302,34 @@ def cut_half(mesh, height, game_half, precision, body_weights=None, center=None,
             shells = _body_shell_components(bm, precision)
             # Compute intermediate geometry, transform, or weight state.
             neck_faces, neck_verts, neck_edges = set(), set(), set()
+            reach = max(span * 1.65, 0.075)
+            band_z = max(span * 0.65, 0.032)
+            shell_candidates = []
             # Iterate over geometry elements, bones, or vertex entries in deterministic order.
             for s_faces, s_verts in shells:
                 zs = [v.co.z for v in s_verts]
                 if min(zs) >= height or max(zs) <= height:
                     continue
-                near_plane = [v for v in s_verts if abs(v.co.z - height) <= span * 0.6]
-                if not near_plane:
+                near_plane = [v for v in s_verts if abs(v.co.z - height) <= band_z]
+                if len(near_plane) < 6:
                     continue
-                if min((v.co.xy - center.xy).length for v in near_plane) <= span * 1.45:
-                    neck_faces.update(s_faces)
-                    neck_verts.update(s_verts)
+                dists = [(v.co.xy - center.xy).length for v in near_plane]
+                if min(dists) <= reach:
+                    thetas = np.sort([np.arctan2(v.co.y - center.y, v.co.x - center.x) for v in near_plane])
+                    max_gap = float(np.max(np.diff(thetas, append=thetas[0] + 2.0 * np.pi)))
+                    mean_r = float(sum(dists) / len(dists))
+                    wraps_neck = max_gap < 1.55
+                    shell_candidates.append((0 if wraps_neck else 1, mean_r, s_faces, s_verts))
+            # Prefer the single innermost closed tubular skin shell so outer stand-up clothing collars stay intact.
+            if shell_candidates:
+                shell_candidates.sort(key=lambda item: (item[0], item[1]))
+                if shell_candidates[0][0] == 0:
+                    neck_faces.update(shell_candidates[0][2])
+                    neck_verts.update(shell_candidates[0][3])
+                else:
+                    for _, _, sf, sv in shell_candidates:
+                        neck_faces.update(sf)
+                        neck_verts.update(sv)
             # Guard boundary conditions and branch according to measured scene state.
             if neck_faces:
                 for face in neck_faces:
@@ -871,10 +888,12 @@ def join_neck(body, reference, profile, texture_path, draw_ib):
             part.materials.append(binding.material)
         part.materials.append(material)
         neck.to_mesh(part)
-        # Measure the original neck ring radius once so body ring selection targets it.
-        game_probe_ring = seam_ring(neck, upper, center, span, precision)
+        # Measure the original neck ring radius once so body ring selection and bridge span match true collar width.
+        probe_span = max(span, 0.085)
+        game_probe_ring = seam_ring(neck, upper, center, probe_span, precision)
         game_probe_center = sum((v.co.xy for v in game_probe_ring), Vector((0.0, 0.0))) / len(game_probe_ring)
         game_probe_radius = sum((v.co.xy - game_probe_center).length for v in game_probe_ring) / len(game_probe_ring)
+        ring_span = max(span, game_probe_radius * 2.15)
 
         # Cut only shells intersecting the neck column first so separate collars,
         # hair or accessories crossing the same Z plane are preserved intact; fall
@@ -898,19 +917,22 @@ def join_neck(body, reference, profile, texture_path, draw_ib):
                 trial_bm = cut_half(
                     body_source, lower_candidate, False, precision,
                     snapshot[1] if snapshot else None,
-                    center=center, span=span, selective_shells=selective,
+                    center=Vector((game_probe_center.x, game_probe_center.y, center.z)),
+                    span=ring_span,
+                    selective_shells=selective,
                 )
                 trial_body_weights = capture_cut_weights(trial_bm, 1)
                 origin = trial_bm.verts.layers.int.new(BODY_ORIGIN)
                 for vertex in trial_bm.verts:
                     vertex[origin] = 1
                 trial_bm.from_mesh(part)
-                trial_body_ring = seam_ring(trial_bm, lower_candidate, center, span, precision,
+                probe_center_3d = Vector((game_probe_center.x, game_probe_center.y, center.z))
+                trial_body_ring = seam_ring(trial_bm, lower_candidate, probe_center_3d, ring_span, precision,
                                             target_radius=game_probe_radius)
-                trial_game_ring = seam_ring(trial_bm, upper, center, span, precision,
+                trial_game_ring = seam_ring(trial_bm, upper, probe_center_3d, ring_span, precision,
                                             target_radius=game_probe_radius)
-                trial_aligned = _align_body_ring_if_needed(trial_body_ring, trial_game_ring, span, lower_candidate)
-                trial_bridges = bridge_rings(trial_bm, trial_body_ring, trial_game_ring, center, span, slot)
+                trial_aligned = _align_body_ring_if_needed(trial_body_ring, trial_game_ring, ring_span, lower_candidate)
+                trial_bridges = bridge_rings(trial_bm, trial_body_ring, trial_game_ring, probe_center_3d, ring_span, slot)
                 bm = trial_bm
                 bmeshes.append(bm)
                 body_weights = trial_body_weights

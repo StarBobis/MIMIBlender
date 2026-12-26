@@ -871,13 +871,32 @@ class SkeletonHelper:
         """Apply the sidecar to one group of meshes (manual operator entry point)."""
         return cls.apply_groups(naming_mode, {str(draw_ib_name or ""): list(objects)}, sidecar_path)
 
+    @staticmethod
+    def _is_merged_vgmap_active(meshes=()):
+        """Return True when WWMI global Merged VGMap numbering is active for these meshes."""
+        scene = getattr(bpy.context, "scene", None)
+        props = getattr(scene, "mimi_global_properties", None) if scene is not None else None
+        if getattr(props, "import_merged_vgmap", "") == "MERGED":
+            return True
+        return any(bool(obj.get("mmt_import_merged_vgmap", False)) for obj in (meshes or ()) if obj is not None)
+
     @classmethod
     def _plan_from_block(cls, block, meshes):
         """Build a binding plan from the skeleton embedded in a SubmeshJson."""
         bones = block.get("Bones") or []
         if not bones:
             return None
-        bone_map = block.get("BoneMap") or {}
+        merged_active = cls._is_merged_vgmap_active(meshes)
+        merged_map = block.get("MergedBoneMap") or {}
+        # When WWMI Merged VGMap mode is active, every component's vertex groups
+        # already use global merged runtime slots, so MergedBoneMap binds all
+        # sibling components onto a single unified armature without palette splits.
+        if merged_active and isinstance(merged_map, dict) and merged_map:
+            bone_map = merged_map
+            components = []
+        else:
+            bone_map = block.get("BoneMap") or {}
+            components = block.get("Components") or []
         character = {
             "Id": str(block.get("CharacterId") or block.get("Hash") or "skeleton"),
             "Name": str(block.get("CharacterName") or ""),
@@ -886,7 +905,6 @@ class SkeletonHelper:
             # bone-to-group rename must use.
             "BoneMap": bone_map,
         }
-        components = block.get("Components") or []
         draw_ib = {"BoneMap": bone_map, "Components": components}
         fallback = cls.drawib_map(draw_ib, character)
         return {
@@ -1172,6 +1190,8 @@ class SkeletonHelper:
                         final_names,
                         bone_map=plan["mapping"],
                     )
+                armature_obj["mmt_bone_map_json"] = json.dumps(plan["mapping"])
+                armature_obj["mmt_naming_mode"] = effective_mode
                 armatures[armature_key] = (armature_obj, final_names, original_names, character)
                 modes[armature_key] = effective_mode
                 bound_counts[armature_key] = 0

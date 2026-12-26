@@ -20,10 +20,11 @@ print(describe_kit())
 
 High-level entry points (all accept Blender objects or scene object names, with no external state machine required):
 
-- **Pose alignment**:
-  - `from MIMIBlender.workbench_kit import align_to_reference, revert_alignment`
+- **Pose alignment (3-Tier Rig-First Engine)**:
+  - `from MIMIBlender.workbench_kit import align_to_reference, capture_alignment_backup, revert_alignment`
   - `summary = align_to_reference(meshes, reference, rig=None, arm_templates=None, mode="auto", markers=None)`
-  - Returns metrics, `qualityIssues`, and a `backup` dict you can pass to `revert_alignment(summary["backup"])` if the pose is unsatisfactory.
+  - Automatically selects Tier 1 `rigToRig` (when scene armature or `SubMeshJson["Skeleton"]["Bones"]` exists), Tier 2 `weightedHands` (auto-synthesizing 20-point `arm_templates`), or Tier 3 symmetrically shell-filtered `bodyContours`.
+  - Always inspect `summary["crossModelJointErrors"]`, `summary["torsoDeltaY"]`, `summary["qualityIssues"]`, and visually inspect front/side/hand viewport overlays before proceeding; pass `summary["backup"]` to `revert_alignment(...)` to roll back cleanly.
   - Editable 12-point reference handles: `from MIMIBlender.workbench_kit.landmarks import edit_landmarks, landmark_objects`.
 - **Body trim & neckline measurement**:
   - `from MIMIBlender.workbench_kit import trim_replacement_body, measure_neckline`
@@ -41,10 +42,11 @@ High-level entry points (all accept Blender objects or scene object names, with 
   - `objs, info = merge_base_color_atlas(meshes, output_dir, label="mod", approve_4k=False)`
   - If `info.get("needs4kApproval")` is `True`, ask the user before retrying with `approve_4k=True`.
   - When converting a base-color PNG to DDS against a captured DiffuseMap (via blueprint texture nodes, `DDSReplacementStage`, or `MIMIBlender.texcomb.core.data_alpha.restore_data_alpha`), non-opaque shader-data alpha (such as WWMI's `~0.4`) is preserved automatically so the model does not glow in game.
-- **Numeric vertex-group remapping & weight repair**:
+- **Numeric vertex-group remapping & 3-stage hybrid weight solver**:
   - `from MIMIBlender.workbench_kit import repair_numeric_weights`
-  - `weighted_obj, info = repair_numeric_weights(target, reference, label="mod")`
-  - Adapts automatically to 4- or 8-influence games and preserves already-valid numeric bone slots.
+  - `weighted_obj, info = repair_numeric_weights(target, reference, label="mod", source_rig=None)`
+  - `reference` accepts a single mesh or a `list` of sibling DrawIB component meshes (e.g. `["LOD0.c287ade0-3", "LOD0.c287ade0-4", "LOD0.c287ade0-5"]`) and auto-promotes multi-component WWMI workspaces to `scene.mimi_global_properties.import_merged_vgmap = 'MERGED'`.
+  - Runs Stage A (locked neck seam weights), Stage B (100% semantic direct mapping for torso, limbs, UE4 twist chains, and 30 finger bones), and Stage C (constrained cloth/skirt KDTree transfer with lateral X isolation, zero-calf skirt protection, source-rig ancestor fallback, and WWMI 256 active-bone capacity guard).
 - **Tangent-preserving seam welding**:
   - `from MIMIBlender.workbench_kit import matching_skin_edges, weld_skin_targets, weld_skin_mesh, weld_skin_export`
 

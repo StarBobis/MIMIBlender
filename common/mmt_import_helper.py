@@ -188,6 +188,8 @@ class MMTImportHelper:
 				segment_obj["3DMigoto:DrawCallIBIndex"] = segment_info["ib_index"]
 				segment_obj["3DMigoto:DrawCallIndexOffset"] = segment_info["index_offset"]
 				segment_obj["3DMigoto:DrawCallIndexCount"] = segment_info["index_count"]
+				segment_obj["mmt_submesh_json_path"] = str(submesh_json.JsonFilePath or "")
+				segment_obj["mmt_import_merged_vgmap"] = bool(wwmi_vg_map is not None)
 				if replay_source:
 					segment_obj["mimi_skin_replay_source"] = replay_source
 
@@ -241,6 +243,8 @@ class MMTImportHelper:
 		nanocat_texture_path = MMTImportHelper.resolve_nanocat_part_texture_path_for_whole_import(submesh_json)
 		if nanocat_texture_path:
 			MMTImportHelper.apply_nanocat_part_texture(imported_obj, nanocat_texture_path)
+		imported_obj["mmt_submesh_json_path"] = str(submesh_json.JsonFilePath or "")
+		imported_obj["mmt_import_merged_vgmap"] = bool(wwmi_vg_map is not None)
 		if replay_source:
 			imported_obj["mimi_skin_replay_source"] = replay_source
 		return imported_obj
