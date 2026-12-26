@@ -23,6 +23,7 @@ import struct
 import tempfile
 from dataclasses import dataclass
 
+from .data_alpha import is_base_color_role, restore_data_alpha
 from .texconv import _run_texconv
 
 # Only typed color formats with an unambiguous texconv spelling are supported.
@@ -724,6 +725,9 @@ class DDSReplacementStage:
         # One export often asks for the same image twice (preflight and copy).
         # A cheap file-stamp key avoids re-reading bytes or running texconv.
         self.memory = {}
+        # Base color sources rewritten with the captured alpha meaning, keyed
+        # by source and capture file stamps so preflight and copy share them.
+        self.alpha_sources = {}
 
     def __enter__(self):
         return self
@@ -734,6 +738,33 @@ class DDSReplacementStage:
     def _active_cache(self):
         # An explicitly injected cache always wins over the module default.
         return self.cache if self.cache is not None else _DEFAULT_CACHE
+
+    def _data_alpha_source(self, source, original_path, color_mode, data_hint):
+        """Return the base color source with the captured alpha meaning.
+
+        Only base color rows with a captured DDS qualify. Data rows and every
+        other mark keep their own bytes; see data_alpha for the rule.
+        """
+        if not original_path:
+            return source
+        if str(color_mode or COLOR_MODE_AUTO).upper() == COLOR_MODE_DATA:
+            return source
+        # Never touch data maps (normals, masks, lightmaps) even if misnamed.
+        original_name = os.path.basename(str(original_path))
+        if is_data_role(data_hint) or is_data_role(original_name):
+            return source
+        # Recognize base color either from the row hint or the captured filename.
+        if not (is_base_color_role(data_hint) or is_base_color_role(original_name)):
+            return source
+        # File stamps identify both inputs inside one export.
+        key = (
+            os.path.normcase(os.path.abspath(source)), os.path.getmtime(source), os.path.getsize(source),
+            os.path.normcase(os.path.abspath(original_path)), os.path.getmtime(original_path),
+        )
+        if key not in self.alpha_sources:
+            folder = os.path.join(self.directory.name, 'alpha')
+            self.alpha_sources[key] = restore_data_alpha(source, original_path, folder)[0]
+        return self.alpha_sources[key]
 
     def prepare(self, source, original_path="", force_original_size=False,
                 resize_filter=DEFAULT_RESIZE_FILTER, original_metadata=None,
@@ -746,6 +777,9 @@ class DDSReplacementStage:
         original = original_metadata
         if original is None:
             original = read_dds_metadata(original_path)
+        # A base color whose captured alpha is shader data gets that alpha
+        # before conversion; any other source passes through unchanged.
+        source = self._data_alpha_source(source, original_path, color_mode, data_hint)
         plan = build_conversion_plan(
             source, original,
             force_original_size=force_original_size,
@@ -813,6 +847,7 @@ def prepare_replacement_job(stage, source, job):
         raise ValueError('Replacement job has no original DDS and no manual format')
     return stage.prepare(
         source,
+        original_path=original_path,
         force_original_size=bool(job.get('force_original_size', False)),
         resize_filter=str(job.get('resize_filter', '') or DEFAULT_RESIZE_FILTER),
         original_metadata=metadata,

@@ -35,10 +35,12 @@ High-level entry points (all accept Blender objects or scene object names, with 
 - **Neck seam joining**:
   - `from MIMIBlender.workbench_kit import join_replacement_neck`
   - `joined_obj, info = join_replacement_neck(body, reference, measurement=None, rig=None, texture_path=None, label="mod")`
+  - Automatically inherits reference-only vertex attributes (`COLOR`, `COLOR1`, `TEXCOORD1.xy`, affine `TEXCOORD2.xy`, etc.) onto the replacement body so BMesh white/zero defaults never leak into games like WWMI.
 - **Base-color atlas merging (2K default, explicit 4K opt-in)**:
   - `from MIMIBlender.workbench_kit import merge_base_color_atlas`
   - `objs, info = merge_base_color_atlas(meshes, output_dir, label="mod", approve_4k=False)`
   - If `info.get("needs4kApproval")` is `True`, ask the user before retrying with `approve_4k=True`.
+  - When converting a base-color PNG to DDS against a captured DiffuseMap (via blueprint texture nodes, `DDSReplacementStage`, or `MIMIBlender.texcomb.core.data_alpha.restore_data_alpha`), non-opaque shader-data alpha (such as WWMI's `~0.4`) is preserved automatically so the model does not glow in game.
 - **Numeric vertex-group remapping & weight repair**:
   - `from MIMIBlender.workbench_kit import repair_numeric_weights`
   - `weighted_obj, info = repair_numeric_weights(target, reference, label="mod")`
