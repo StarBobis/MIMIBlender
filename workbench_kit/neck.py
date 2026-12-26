@@ -18,6 +18,7 @@ import bmesh
 import bpy
 import numpy as np
 from mathutils import Vector
+from mathutils.kdtree import KDTree
 from .view_utils import present_objects
 from ..texcomb.utils.materials import get_image_from_material
 from .neckline import aperture_loops, measure_neckline, mesh_geometry
@@ -27,6 +28,94 @@ UV_NAME = 'TEXCOORD.xy'
 NORMALS = '.mmt_neck_corner_normal'
 WEIGHT_POINT = '.mmt_workbench_weight_point'
 WEIGHT_BACKUP_PROP = 'mmt_workbench_weight_backup'
+BODY_ORIGIN = '.mmt_neck_body_origin'
+INHERIT_ACCESS = {'FLOAT_COLOR': ('color', 4), 'BYTE_COLOR': ('color', 4), 'FLOAT2': ('vector', 2),
+                  'FLOAT_VECTOR': ('vector', 3), 'FLOAT': ('value', 1)}
+INHERIT_SKIP = {'position', 'material_index', 'sharp_edge', 'sharp_face', 'custom_normal', UV_NAME}
+# A layer that is an exact affine function of position on the game mesh (WWMI
+# TEXCOORD2 is a frontal projection) keeps that function on the replacement.
+AFFINE_UV_RMS = 1e-3
+
+
+def _read_attribute(attribute):
+    key, width = INHERIT_ACCESS[attribute.data_type]
+    values = np.empty(len(attribute.data) * width, dtype=np.float32)
+    attribute.data.foreach_get(key, values)
+    return values.reshape(-1, width)
+
+
+def _corner_vertices(mesh):
+    corners = np.empty(len(mesh.loops), dtype=np.int64)
+    mesh.loops.foreach_get('vertex_index', corners)
+    return corners
+
+
+def _vertex_values(mesh, attribute):
+    values = _read_attribute(attribute)
+    if attribute.domain == 'POINT':
+        return values
+    corners = _corner_vertices(mesh)
+    first = np.full(len(mesh.vertices), -1, dtype=np.int64)
+    order = np.arange(len(corners))[::-1]
+    first[corners[order]] = order
+    result = np.zeros((len(mesh.vertices), values.shape[1]), dtype=np.float32)
+    result[first >= 0] = values[first[first >= 0]]
+    return result
+
+
+def _positions(mesh):
+    values = np.empty(len(mesh.vertices) * 3, dtype=np.float64)
+    mesh.vertices.foreach_get('co', values)
+    return values.reshape(-1, 3)
+
+
+def inherit_reference_attributes(output, body_source, game_source, body_vertices):
+    """Give replacement corners game values for layers only the game neck carried.
+
+    Joining the neck BMesh adds its extra layers (WWMI COLOR, COLOR1, TEXCOORD1,
+    TEXCOORD2) to the replacement with BMesh defaults: white colors and zero UVs.
+    Exporters keep existing layers, so those defaults reached the game and hid a
+    WWMI body. Each replacement vertex takes the nearest game vertex value; a UV
+    layer that is an exact affine function of position keeps that function.
+    """
+    names = [attribute.name for attribute in game_source.attributes
+             if not attribute.name.startswith('.') and attribute.name not in INHERIT_SKIP
+             and attribute.data_type in INHERIT_ACCESS and attribute.domain in ('POINT', 'CORNER')
+             and attribute.name not in body_source.attributes and attribute.name in output.attributes]
+    body_index = np.flatnonzero(body_vertices)
+    if not names or not len(body_index) or not len(game_source.vertices):
+        return []
+    reference = _positions(game_source)
+    tree = KDTree(len(reference))
+    for index, co in enumerate(reference):
+        tree.insert(co, index)
+    tree.balance()
+    joined = _positions(output)[body_index]
+    nearest = np.fromiter((tree.find(co)[1] for co in joined), dtype=np.int64, count=len(joined))
+    corners = _corner_vertices(output)
+    rows = np.full(len(output.vertices), -1, dtype=np.int64)
+    rows[body_index] = np.arange(len(body_index))
+    inherited = []
+    for name in names:
+        source, target = game_source.attributes[name], output.attributes[name]
+        if (source.domain, source.data_type) != (target.domain, target.data_type):
+            continue
+        known = _vertex_values(game_source, source)
+        values = known[nearest]
+        if source.data_type == 'FLOAT2' and len(reference) >= 4:
+            design = np.c_[reference, np.ones(len(reference))]
+            coefficients = np.linalg.lstsq(design, known, rcond=None)[0]
+            if np.sqrt(np.mean((design @ coefficients - known) ** 2)) <= AFFINE_UV_RMS:
+                values = (np.c_[joined, np.ones(len(joined))] @ coefficients).astype(np.float32)
+        current = _read_attribute(target)
+        if target.domain == 'POINT':
+            current[body_index] = values
+        else:
+            owners = rows[corners]
+            current[owners >= 0] = values[owners[owners >= 0]]
+        target.data.foreach_set(INHERIT_ACCESS[target.data_type][0], current.ravel())
+        inherited.append(name)
+    return inherited
 
 
 # Helper routine for load mesh weight backup.
@@ -812,6 +901,9 @@ def join_neck(body, reference, profile, texture_path, draw_ib):
                     center=center, span=span, selective_shells=selective,
                 )
                 trial_body_weights = capture_cut_weights(trial_bm, 1)
+                origin = trial_bm.verts.layers.int.new(BODY_ORIGIN)
+                for vertex in trial_bm.verts:
+                    vertex[origin] = 1
                 trial_bm.from_mesh(part)
                 trial_body_ring = seam_ring(trial_bm, lower_candidate, center, span, precision,
                                             target_radius=game_probe_radius)
@@ -847,6 +939,10 @@ def join_neck(body, reference, profile, texture_path, draw_ib):
         normal_attr = output.attributes[NORMALS]
         output.normals_split_custom_set([tuple(item.vector) for item in normal_attr.data])
         output.attributes.remove(normal_attr)
+        origin_attr = output.attributes[BODY_ORIGIN]
+        body_vertices = np.array([item.value for item in origin_attr.data]) > 0
+        output.attributes.remove(origin_attr)
+        inherited = inherit_reference_attributes(output, body_source, game_source, body_vertices)
         result = bpy.data.objects.new(output.name, output)
         created.append(result)
         bpy.context.scene.collection.objects.link(result)
@@ -866,6 +962,8 @@ def join_neck(body, reference, profile, texture_path, draw_ib):
         if aligned_rim:
             reply['alignedBodyRim'] = True
             reply['bodyCutPlane'] = chosen_lower
+        if inherited:
+            reply['inheritedAttributes'] = inherited
         return result, reply
     except Exception:
         if created:
