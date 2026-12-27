@@ -1365,6 +1365,321 @@ class BlueprintTests(unittest.TestCase):
             node_name=node.name, tree_name=self.tree.name), {'CANCELLED'})
         self.assertEqual(len(node.inputs), 1)
 
+    def test_object_list_reorder_syncs_sockets_wires_and_draw_order(self):
+        """Verify Object List moves keep rows, sockets, wires, and draw order aligned.
+
+        Checks single-step moves, Shift-style edge jumps, SKIP_SAVE reset,
+        multi-link preservation, preview traversal, and INI drawindexed order.
+        """
+        from MIMIBlender.blueprint.blueprint_graph import iter_object_sources
+        from MIMIBlender.common.m_ini_helper import M_IniHelper
+
+        # Build four real Blender mesh objects so object_ref pointer tracking
+        # is verified alongside string names and per-row export flags.
+        created_objects = []
+        created_meshes = []
+        source = self.tree.nodes.new('MIMINode_Object_List')
+        for index in range(4):
+            # Create one mesh datablock and one scene-independent object per row.
+            mesh = bpy.data.meshes.new(f'reorder_mesh_{index}')
+            obj = bpy.data.objects.new(f'reorder_obj_{index}', mesh)
+            created_meshes.append(mesh)
+            created_objects.append(obj)
+            # Append the item through the production helper so sockets mirror rows.
+            item = lists._append_object_list_item(source, obj.name)
+            item.submesh_name = f'sub_{index}'
+            # Mark one entry to confirm per-row flags travel with the moved row.
+            item.skip_draw = (index == 1)
+
+        # Plain helpers keep every order check short and easy to read.
+        def item_names():
+            return [item.object_name for item in source.object_items]
+
+        def socket_names():
+            return [socket.name for socket in source.outputs]
+
+        try:
+            # Wire the aggregate All socket, a multi-link middle socket, and
+            # the last item socket to confirm every wire follows its object.
+            all_group = self.tree.nodes.new('MIMINode_Object_Group')
+            single_group = self.tree.nodes.new('MIMINode_Object_Group')
+            single_group_extra = self.tree.nodes.new('MIMINode_Object_Group')
+            tail_group = self.tree.nodes.new('MIMINode_Object_Group')
+            all_link = self.tree.links.new(source.outputs[0], all_group.inputs[0])
+            single_link = self.tree.links.new(source.outputs[2], single_group.inputs[0])
+            single_link_extra = self.tree.links.new(source.outputs[2], single_group_extra.inputs[0])
+            tail_link = self.tree.links.new(source.outputs[4], tail_group.inputs[0])
+
+            # Move item 2 ("reorder_obj_2") up one step to index 1.
+            source.object_index = 2
+            self.assertEqual(bpy.ops.mimi.objlist_move_up(node_name=source.name, tree_name=self.tree.name), {'FINISHED'})
+            # Active index must track the moved row for repeated clicks.
+            self.assertEqual(source.object_index, 1)
+            # Item names, object_ref pointers, submesh names, and skip flags must all move together.
+            moved_up_order = ['reorder_obj_0', 'reorder_obj_2', 'reorder_obj_1', 'reorder_obj_3']
+            self.assertEqual(item_names(), moved_up_order)
+            self.assertEqual([item.object_ref.name for item in source.object_items], moved_up_order)
+            self.assertEqual([item.submesh_name for item in source.object_items], ['sub_0', 'sub_2', 'sub_1', 'sub_3'])
+            self.assertEqual([item.skip_draw for item in source.object_items], [False, False, True, False])
+            # Mirrored outputs must match the new row order with All pinned at index 0.
+            self.assertEqual(socket_names(), ['All'] + moved_up_order)
+            # All links (including multiple links on one socket) must stay on their original object.
+            self.assertEqual(list(source.outputs).index(all_link.from_socket), 0)
+            self.assertEqual(list(source.outputs).index(single_link.from_socket), 3)
+            self.assertEqual(list(source.outputs).index(single_link_extra.from_socket), 3)
+            self.assertEqual(single_link.from_socket.name, 'reorder_obj_1')
+            self.assertEqual(list(source.outputs).index(tail_link.from_socket), 4)
+            self.assertEqual(tail_link.from_socket.name, 'reorder_obj_3')
+
+            # Move the active item ("reorder_obj_2") back down to index 2.
+            self.assertEqual(bpy.ops.mimi.objlist_move_down(node_name=source.name, tree_name=self.tree.name), {'FINISHED'})
+            self.assertEqual(source.object_index, 2)
+            original_order = ['reorder_obj_0', 'reorder_obj_1', 'reorder_obj_2', 'reorder_obj_3']
+            self.assertEqual(item_names(), original_order)
+            self.assertEqual(list(source.outputs).index(single_link.from_socket), 2)
+
+            # Shift-click behavior (to_edge=True) moves the last item straight to index 0.
+            source.object_index = 3
+            self.assertEqual(
+                bpy.ops.mimi.objlist_move_up(node_name=source.name, tree_name=self.tree.name, to_edge=True),
+                {'FINISHED'},
+            )
+            # Confirm rows, sockets, and both links shifted cleanly across the jump.
+            self.assertEqual(source.object_index, 0)
+            top_order = ['reorder_obj_3', 'reorder_obj_0', 'reorder_obj_1', 'reorder_obj_2']
+            self.assertEqual(item_names(), top_order)
+            self.assertEqual(socket_names(), ['All'] + top_order)
+            self.assertEqual(list(source.outputs).index(tail_link.from_socket), 1)
+            self.assertEqual(list(source.outputs).index(single_link.from_socket), 3)
+
+            # Verify SKIP_SAVE on move_up: a plain move_up after to_edge=True
+            # must shift only one step (index 2 -> 1), never jump to index 0.
+            source.object_index = 2
+            self.assertEqual(bpy.ops.mimi.objlist_move_up(node_name=source.name, tree_name=self.tree.name), {'FINISHED'})
+            self.assertEqual(source.object_index, 1)
+            expected_order = ['reorder_obj_3', 'reorder_obj_1', 'reorder_obj_0', 'reorder_obj_2']
+            self.assertEqual(item_names(), expected_order)
+
+            # Confirm preview traversal (iter_object_sources) and export parsing
+            # (BluePrintModel) both emit objects in the new manual list order.
+            self.assertEqual([row.object_name for row in iter_object_sources(all_group)], expected_order)
+            model, emitted = self._binding_parser()
+            model.parse_single_node(all_group, [])
+            self.assertEqual(emitted, expected_order)
+
+            # Plain factory builds a simple drawindexed formatter per stub draw.
+            def make_drawindexed_formatter(index_offset):
+                def format_drawindexed(_offsets=None):
+                    return f"drawindexed = 3,{index_offset},0"
+                return format_drawindexed
+
+            # Attach minimal draw fields and confirm INI drawindexed comments
+            # appear in the exact top-to-bottom Object List order.
+            for offset_index, draw in enumerate(model.ordered_draw_obj_data_model_list):
+                draw.vertex_count = 3
+                draw.get_condition_str = lambda: ""
+                draw.get_drawindexed_str = make_drawindexed_formatter(offset_index * 3)
+            ini_lines = M_IniHelper.get_drawindexed_str_list(model.ordered_draw_obj_data_model_list)
+            mesh_comments = [line for line in ini_lines if line.startswith('; [mesh:')]
+            expected_comments = [f'; [mesh:{name}] [vertex_count:3]' for name in expected_order]
+            self.assertEqual(mesh_comments, expected_comments)
+
+            # Individual per-item wires must still emit only their original object.
+            single_model, single_emitted = self._binding_parser()
+            single_model.parse_single_node(single_group, [])
+            self.assertEqual(single_emitted, ['reorder_obj_1'])
+            tail_model, tail_emitted = self._binding_parser()
+            tail_model.parse_single_node(tail_group, [])
+            self.assertEqual(tail_emitted, ['reorder_obj_3'])
+
+            # Move the top item straight to bottom (to_edge=True) and verify link tracking.
+            source.object_index = 0
+            self.assertEqual(
+                bpy.ops.mimi.objlist_move_down(node_name=source.name, tree_name=self.tree.name, to_edge=True),
+                {'FINISHED'},
+            )
+            self.assertEqual(source.object_index, 3)
+            self.assertEqual(item_names(), ['reorder_obj_1', 'reorder_obj_0', 'reorder_obj_2', 'reorder_obj_3'])
+            self.assertEqual(list(source.outputs).index(tail_link.from_socket), 4)
+
+            # Verify SKIP_SAVE on move_down: a plain move_down after to_edge=True
+            # must shift only one row (index 0 -> 1), not jump to index 3.
+            source.object_index = 0
+            self.assertEqual(bpy.ops.mimi.objlist_move_down(node_name=source.name, tree_name=self.tree.name), {'FINISHED'})
+            self.assertEqual(source.object_index, 1)
+            self.assertEqual(item_names(), original_order)
+            # Periodic socket integrity sync must agree completely with moved outputs.
+            lists._sync_item_socket_integrity(source)
+            self.assertEqual(socket_names(), ['All'] + original_order)
+        finally:
+            # Remove only the temporary objects and meshes created by this test.
+            for obj in created_objects:
+                bpy.data.objects.remove(obj, do_unlink=True)
+            for mesh in created_meshes:
+                bpy.data.meshes.remove(mesh)
+
+    def test_object_list_reorder_invoke_and_foreign_socket_safety(self):
+        """Verify invoke() Shift handling and atomic refusal on foreign sockets.
+
+        Ensures event.shift selects top/bottom jumps without leaking, and any
+        foreign socket inside the move span cancels before mutating rows.
+        """
+        # Populate three entries so both adjacent and jumping moves are testable.
+        node = self.tree.nodes.new('MIMINode_Object_List')
+        for name in ('first', 'second', 'third'):
+            lists._append_object_list_item(node, name)
+
+        # Helper to exercise an operator class's invoke() with a simulated event.
+        def run_invoke(operator_cls, shift_state):
+            # Lightweight object that forwards execute() to the real class method.
+            fake_op = types.SimpleNamespace(node_name=node.name, tree_name=self.tree.name, to_edge=False)
+            fake_op.execute = lambda ctx: operator_cls.execute(fake_op, ctx)
+            fake_event = None if shift_state is None else types.SimpleNamespace(shift=shift_state)
+            return operator_cls.invoke(fake_op, bpy.context, fake_event)
+
+        # Shift-click on Move Up jumps the last item directly to index 0.
+        node.object_index = 2
+        self.assertEqual(run_invoke(lists.MMT_OT_ObjectListMoveUp, True), {'FINISHED'})
+        self.assertEqual([item.object_name for item in node.object_items], ['third', 'first', 'second'])
+
+        # Normal click (shift=False) on Move Down shifts only one step.
+        node.object_index = 0
+        self.assertEqual(run_invoke(lists.MMT_OT_ObjectListMoveDown, False), {'FINISHED'})
+        self.assertEqual([item.object_name for item in node.object_items], ['first', 'third', 'second'])
+
+        # Missing event (event=None) falls back to a normal one-step move.
+        self.assertEqual(run_invoke(lists.MMT_OT_ObjectListMoveUp, None), {'FINISHED'})
+        self.assertEqual([item.object_name for item in node.object_items], ['third', 'first', 'second'])
+
+        # Shift-click on Move Down jumps index 0 directly to the last slot.
+        node.object_index = 0
+        self.assertEqual(run_invoke(lists.MMT_OT_ObjectListMoveDown, True), {'FINISHED'})
+        self.assertEqual([item.object_name for item in node.object_items], ['first', 'second', 'third'])
+
+        # Replace outputs[2] with a foreign socket and wire outputs[1] ("first")
+        # so we can confirm neither adjacent nor jumping moves misroute wires.
+        target = self.tree.nodes.new('MIMINode_Object_Group')
+        first_link = self.tree.links.new(node.outputs[1], target.inputs[0])
+        node.outputs.remove(node.outputs[2])
+        foreign = node.outputs.new('NodeSocketFloat', 'foreign_slot')
+        node.outputs.move(len(node.outputs) - 1, 2)
+        self.assertEqual([socket.name for socket in node.outputs], ['All', 'first', 'foreign_slot', 'third'])
+
+        # Adjacent move into the foreign socket must cancel with zero mutation.
+        node.object_index = 0
+        self.assertEqual(bpy.ops.mimi.objlist_move_down(node_name=node.name, tree_name=self.tree.name), {'CANCELLED'})
+        # Non-adjacent jump across the intermediate foreign socket must also cancel.
+        self.assertEqual(
+            bpy.ops.mimi.objlist_move_down(node_name=node.name, tree_name=self.tree.name, to_edge=True),
+            {'CANCELLED'},
+        )
+        # Rows, sockets, and the existing link must stay intact even after sync.
+        self.assertEqual([item.object_name for item in node.object_items], ['first', 'second', 'third'])
+        self.assertEqual([socket.name for socket in node.outputs], ['All', 'first', 'foreign_slot', 'third'])
+        lists._sync_item_socket_integrity(node)
+        self.assertEqual(first_link.from_socket.name, 'first')
+        self.assertEqual(foreign.name, 'foreign_slot')
+
+    def test_object_list_reorder_boundaries_legacy_and_ui(self):
+        """Verify boundary guards, legacy socket repair, and expanded UI controls.
+
+        Covers empty/single lists, edge limits, bad indices, deleted tree names,
+        missing sockets on older files, and Move Up/Down draw_buttons metadata.
+        """
+        # Empty list moves must cancel cleanly with no state change.
+        node = self.tree.nodes.new('MIMINode_Object_List')
+        self.assertEqual(bpy.ops.mimi.objlist_move_up(node_name=node.name, tree_name=self.tree.name), {'CANCELLED'})
+        self.assertEqual(bpy.ops.mimi.objlist_move_down(node_name=node.name, tree_name=self.tree.name), {'CANCELLED'})
+
+        # A list with only one item cannot move up or down either.
+        lists._append_object_list_item(node, 'first')
+        self.assertEqual(bpy.ops.mimi.objlist_move_up(node_name=node.name, tree_name=self.tree.name), {'CANCELLED'})
+        self.assertEqual(bpy.ops.mimi.objlist_move_down(node_name=node.name, tree_name=self.tree.name), {'CANCELLED'})
+
+        # Populate three items to test top/bottom limits and out-of-range indices.
+        lists._append_object_list_item(node, 'second')
+        lists._append_object_list_item(node, 'third')
+
+        # Top item cannot move up; bottom item cannot move down.
+        node.object_index = 0
+        self.assertEqual(bpy.ops.mimi.objlist_move_up(node_name=node.name, tree_name=self.tree.name), {'CANCELLED'})
+        node.object_index = 2
+        self.assertEqual(bpy.ops.mimi.objlist_move_down(node_name=node.name, tree_name=self.tree.name), {'CANCELLED'})
+
+        # Out-of-range indices must cancel safely for both normal and edge moves.
+        for bad_index in (-1, 3, 99):
+            node.object_index = bad_index
+            self.assertEqual(bpy.ops.mimi.objlist_move_up(node_name=node.name, tree_name=self.tree.name), {'CANCELLED'})
+            self.assertEqual(
+                bpy.ops.mimi.objlist_move_down(node_name=node.name, tree_name=self.tree.name, to_edge=True),
+                {'CANCELLED'},
+            )
+
+        # Explicit deleted tree name must never retarget the open tree.
+        node.object_index = 1
+        self.assertEqual(bpy.ops.mimi.objlist_move_up(node_name=node.name, tree_name='deleted_tree'), {'CANCELLED'})
+        self.assertEqual([item.object_name for item in node.object_items], ['first', 'second', 'third'])
+
+        # Simulate an older saved node missing its trailing output socket;
+        # reordering must repair socket integrity first so outputs stay aligned.
+        node.outputs.remove(node.outputs[-1])
+        self.assertEqual(len(node.outputs), 3)
+        node.object_index = 2
+        self.assertEqual(bpy.ops.mimi.objlist_move_up(node_name=node.name, tree_name=self.tree.name), {'FINISHED'})
+        self.assertEqual([item.object_name for item in node.object_items], ['first', 'third', 'second'])
+        self.assertEqual([socket.name for socket in node.outputs], ['All', 'first', 'third', 'second'])
+
+        # Minimal UILayout spy that captures enabled flags and assigned operator
+        # properties (node_name and tree_name) while draw_buttons runs.
+        class _TrackingLayout:
+            def __init__(self, ops_log=None):
+                # Share one flat record list across nested rows and columns.
+                self.ops_log = ops_log if ops_log is not None else []
+                self.enabled = True
+
+            def column(self, **_kwargs):
+                # Sub-columns share the log while keeping independent enabled state.
+                return _TrackingLayout(self.ops_log)
+
+            def row(self, **_kwargs):
+                # Rows share the same operator log as their parent container.
+                return _TrackingLayout(self.ops_log)
+
+            def box(self, **_kwargs):
+                # Detail boxes also return a compatible tracking layout.
+                return _TrackingLayout(self.ops_log)
+
+            def operator(self, idname, **kwargs):
+                # Keep the returned property object on the log record so callers
+                # can assert the exact target tree_name and node_name assigned.
+                props = types.SimpleNamespace(node_name="", tree_name="")
+                self.ops_log.append({"idname": idname, "kwargs": kwargs, "enabled": self.enabled, "props": props})
+                return props
+
+            def __getattr__(self, _name):
+                # Ignore non-operator layout helpers such as label or separator.
+                return lambda *_args, **_kwargs: _TrackingLayout(self.ops_log)
+
+        # Verify icons, enabled states, and target bindings for valid and bad indices.
+        node.show_details = True
+        cases = ((0, False, True), (1, True, True), (2, True, False), (-1, False, False), (99, False, False))
+        for selected_index, expected_up, expected_down in cases:
+            node.object_index = selected_index
+            layout = _TrackingLayout()
+            node.draw_buttons(bpy.context, layout)
+            by_id = {entry["idname"]: entry for entry in layout.ops_log}
+            # Both move operators must appear with standard Blender arrow icons.
+            self.assertEqual(by_id["mimi.objlist_move_up"]["kwargs"].get("icon"), "TRIA_UP")
+            self.assertEqual(by_id["mimi.objlist_move_down"]["kwargs"].get("icon"), "TRIA_DOWN")
+            # Boundary and out-of-range states must disable the appropriate arrows.
+            self.assertEqual(by_id["mimi.objlist_move_up"]["enabled"], expected_up)
+            self.assertEqual(by_id["mimi.objlist_move_down"]["enabled"], expected_down)
+            # Both buttons must bind the exact owner node and tree names.
+            self.assertEqual(by_id["mimi.objlist_move_up"]["props"].node_name, node.name)
+            self.assertEqual(by_id["mimi.objlist_move_up"]["props"].tree_name, self.tree.name)
+            self.assertEqual(by_id["mimi.objlist_move_down"]["props"].node_name, node.name)
+            self.assertEqual(by_id["mimi.objlist_move_down"]["props"].tree_name, self.tree.name)
+
 
 if __name__ == "__main__":
     # Blender's --python-exit-code turns failed assertions into a failing job.

@@ -123,6 +123,60 @@ def _remove_object_list_item(node, index):
     node._refresh_width()
 
 
+def _move_object_list_item(node, from_index, to_index):
+    '''Move one item and its mirrored output socket to a new list index.
+
+    Returns True when the list order changed, or False for out-of-range,
+    no-op, or structurally unsafe moves. Moving the collection row and its
+    mirrored output socket together preserves existing links on per-item
+    sockets and keeps the aggregate "All" socket fixed at outputs[0].
+    '''
+    # Check that there are at least two items so a reorder is meaningful.
+    item_count = len(node.object_items)
+    if item_count < 2:
+        return False
+
+    # Reject out-of-range indices before reading or mutating any data.
+    if not (0 <= from_index < item_count and 0 <= to_index < item_count):
+        return False
+
+    # Reject no-op moves so callers do not mark the blueprint dirty.
+    if from_index == to_index:
+        return False
+
+    # Repair missing trailing sockets on older saved blueprints first,
+    # so every item has a mirrored output slot before we validate the span.
+    _sync_item_socket_integrity(node)
+
+    # outputs[0] is always the aggregate "All" socket, so every item index
+    # maps to socket index (item_index + 1).
+    from_socket_index = from_index + 1
+    to_socket_index = to_index + 1
+    first_socket_index = min(from_socket_index, to_socket_index)
+    last_socket_index = max(from_socket_index, to_socket_index)
+
+    # Verify the whole affected socket span BEFORE mutating object_items.
+    # If any slot in the span is missing or occupied by a foreign socket,
+    # cancel without moving items so rows and links can never drift apart.
+    if last_socket_index >= len(node.outputs):
+        return False
+    for socket_index in range(first_socket_index, last_socket_index + 1):
+        socket = node.outputs[socket_index]
+        if getattr(socket, "bl_idname", "") != 'MIMISocketObject':
+            return False
+
+    # Move the item row first; export draw order reads object_items in order.
+    node.object_items.move(from_index, to_index)
+
+    # Move the mirrored output socket in lockstep so wires follow the object.
+    node.outputs.move(from_socket_index, to_socket_index)
+
+    # Keep the active selection on the moved item so repeated clicks keep
+    # shifting the same entry up or down.
+    node.object_index = to_index
+    return True
+
+
 def _lookup_object_list_node(context, tree_name, node_name):
     '''Shared operator helper: resolve the target node from its names.'''
     tree = bpy.data.node_groups.get(tree_name) if tree_name else None
@@ -210,6 +264,97 @@ class MMT_OT_ObjectListRemoveItem(I18nOperator):
         if node is None:
             return {'CANCELLED'}
         _remove_object_list_item(node, int(getattr(node, "object_index", 0)))
+        return {'FINISHED'}
+
+
+class MMT_OT_ObjectListMoveUp(I18nOperator):
+    '''Move the selected object entry up in the Object List node'''
+    bl_idname = "mimi.objlist_move_up"
+    bl_label = "Move Object Up"
+    bl_description = "Move the selected object up so it draws earlier (hold Shift to move to top)"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    # Target node and tree names are internal routing identifiers, so hide
+    # them from the Adjust Last Operation popup.
+    node_name: bpy.props.StringProperty(options={'HIDDEN'}) # type: ignore
+    tree_name: bpy.props.StringProperty(options={'HIDDEN'}) # type: ignore
+    # Skip saving so a Shift-click jump to top never sticks to normal clicks.
+    to_edge: bpy.props.BoolProperty(
+        name=tr("Move to Top"),
+        default=False,
+        options={'SKIP_SAVE'},
+    ) # type: ignore
+
+    def invoke(self, context, event):
+        # Hold Shift while clicking to jump directly to the first position.
+        # Normal clicks leave to_edge False and move up by one row.
+        self.to_edge = bool(event is not None and event.shift)
+        return self.execute(context)
+
+    def execute(self, context):
+        # Resolve the explicit target node and cancel safely if it vanished.
+        node = _lookup_object_list_node(context, self.tree_name, self.node_name)
+        if node is None:
+            return {'CANCELLED'}
+        # Compute the new index: index 0 when jumping to top, else one up.
+        current_index = int(getattr(node, "object_index", 0))
+        target_index = 0 if self.to_edge else current_index - 1
+        if not _move_object_list_item(node, current_index, target_index):
+            return {'CANCELLED'}
+        # Tag the owning node tree so every open Node Editor view refreshes.
+        tree = getattr(node, "id_data", None)
+        if tree is not None and hasattr(tree, "update_tag"):
+            tree.update_tag()
+        # Request an immediate repaint of the active editor area as well.
+        area = getattr(context, "area", None)
+        if area is not None:
+            area.tag_redraw()
+        return {'FINISHED'}
+
+
+class MMT_OT_ObjectListMoveDown(I18nOperator):
+    '''Move the selected object entry down in the Object List node'''
+    bl_idname = "mimi.objlist_move_down"
+    bl_label = "Move Object Down"
+    bl_description = "Move the selected object down so it draws later (hold Shift to move to bottom)"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    # Target node and tree names are internal routing identifiers, so hide
+    # them from the Adjust Last Operation popup.
+    node_name: bpy.props.StringProperty(options={'HIDDEN'}) # type: ignore
+    tree_name: bpy.props.StringProperty(options={'HIDDEN'}) # type: ignore
+    # Skip saving so a Shift-click jump to bottom never sticks to normal clicks.
+    to_edge: bpy.props.BoolProperty(
+        name=tr("Move to Bottom"),
+        default=False,
+        options={'SKIP_SAVE'},
+    ) # type: ignore
+
+    def invoke(self, context, event):
+        # Hold Shift while clicking to jump directly to the last position.
+        # Normal clicks leave to_edge False and move down by one row.
+        self.to_edge = bool(event is not None and event.shift)
+        return self.execute(context)
+
+    def execute(self, context):
+        # Resolve the explicit target node and cancel safely if it vanished.
+        node = _lookup_object_list_node(context, self.tree_name, self.node_name)
+        if node is None:
+            return {'CANCELLED'}
+        # Compute the new index: last row when jumping to bottom, else one down.
+        current_index = int(getattr(node, "object_index", 0))
+        last_index = len(node.object_items) - 1
+        target_index = last_index if self.to_edge else current_index + 1
+        if not _move_object_list_item(node, current_index, target_index):
+            return {'CANCELLED'}
+        # Tag the owning node tree so every open Node Editor view refreshes.
+        tree = getattr(node, "id_data", None)
+        if tree is not None and hasattr(tree, "update_tag"):
+            tree.update_tag()
+        # Request an immediate repaint of the active editor area as well.
+        area = getattr(context, "area", None)
+        if area is not None:
+            area.tag_redraw()
         return {'FINISHED'}
 
 
@@ -415,27 +560,52 @@ class MIMINode_Object_List(MIMINodeBase):
             "UI_UL_list", "mimi_object_list_" + self.name,
             self, "object_items",
             self, "object_index",
-            rows=4,
+            rows=5,
         )
+        # Cache item count, active row index, and explicit tree name once so
+        # all side-column controls share the same snapshot for this draw pass.
+        item_count = len(self.object_items)
+        index = int(self.object_index)
+        tree_name = tree.name if tree else ""
+
+        # Side toolbar beside the list: add/remove at top, reorder in middle,
+        # and batch helpers at bottom so the column height matches rows=5.
         column = row.column(align=True)
         add_operator = column.operator("mimi.objlist_add_item", text="", icon='ADD')
         add_operator.node_name = self.name
-        add_operator.tree_name = tree.name if tree else ""
+        add_operator.tree_name = tree_name
         remove_operator = column.operator("mimi.objlist_remove_item", text="", icon='REMOVE')
         remove_operator.node_name = self.name
-        remove_operator.tree_name = tree.name if tree else ""
+        remove_operator.tree_name = tree_name
+
+        # Reorder controls: draw order follows list order from top to bottom.
+        # Disable each arrow at its boundary to show when an item is at an edge.
+        column.separator(factor=0.5)
+        move_up_column = column.column(align=True)
+        move_up_column.enabled = 0 < index < item_count
+        move_up_operator = move_up_column.operator("mimi.objlist_move_up", text="", icon='TRIA_UP')
+        move_up_operator.node_name = self.name
+        move_up_operator.tree_name = tree_name
+        move_down_column = column.column(align=True)
+        move_down_column.enabled = 0 <= index < item_count - 1
+        move_down_operator = move_down_column.operator("mimi.objlist_move_down", text="", icon='TRIA_DOWN')
+        move_down_operator.node_name = self.name
+        move_down_operator.tree_name = tree_name
+
+        # Separate batch actions visually from single-row reorder arrows.
+        column.separator(factor=0.5)
         # One click pulls every selected mesh into the list (skips existing).
         add_selected_operator = column.operator("mimi.objlist_add_selected", text="", icon='SELECT_EXTEND')
         add_selected_operator.node_name = self.name
-        add_selected_operator.tree_name = tree.name if tree else ""
+        add_selected_operator.tree_name = tree_name
         # Batch Submesh pick: applies the chosen Submesh to every list item,
         # the Object List counterpart of the node context menu batch action.
         batch_submesh_operator = column.operator("mimi.objlist_batch_set_submesh", text="", icon='OUTLINER_COLLECTION')
         batch_submesh_operator.node_name = self.name
-        batch_submesh_operator.tree_name = tree.name if tree else ""
+        batch_submesh_operator.tree_name = tree_name
 
-        index = int(self.object_index)
-        if not (0 <= index < len(self.object_items)):
+        # Stop before drawing the detail box when no valid row is selected.
+        if not (0 <= index < item_count):
             return
         item = self.object_items[index]
 
@@ -453,6 +623,8 @@ class MIMINode_Object_List(MIMINodeBase):
 classes = (
     MMT_OT_ObjectListAddItem,
     MMT_OT_ObjectListRemoveItem,
+    MMT_OT_ObjectListMoveUp,
+    MMT_OT_ObjectListMoveDown,
     MMT_OT_ObjectListAddSelected,
     MMT_OT_ObjectListBatchSetSubmesh,
     MMT_OT_ObjectListApplySubmesh,
